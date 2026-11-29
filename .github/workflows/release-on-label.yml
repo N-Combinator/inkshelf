@@ -1,0 +1,105 @@
+name: release-on-label
+
+# Merging a pull request that carries a release label ships it: this workflow
+# tags the merge commit with the next version and starts release.yml for that
+# tag, which tests, builds and publishes exactly as for a hand-pushed tag.
+#
+#   release          -> next patch version   (v1.3.1 -> v1.3.2)
+#   release:minor    -> next minor version   (v1.3.1 -> v1.4.0)
+#   release:major    -> next major version   (v1.3.1 -> v2.0.0)
+#
+# The label may be added before the merge or after it. Merges without a label
+# ship nothing; they wait for the next labelled merge or a hand-pushed tag.
+#
+# pull_request_target, not pull_request: a merged PR from a fork would otherwise
+# get a read-only token and could not push the tag. That is safe here because
+# no code from the pull request is checked out or run — only git metadata of
+# the merge commit already on main is read.
+#
+# A tag pushed with GITHUB_TOKEN does not trigger other workflows, so the tag
+# push alone would never start release.yml. It is dispatched explicitly with
+# the tag as input instead (dispatch is the one event GITHUB_TOKEN may start).
+
+on:
+  pull_request_target:
+    types: [closed, labeled]
+
+permissions:
+  contents: read
+
+# One release at a time, so two quick merges never compute the same version.
+concurrency:
+  group: release-on-label
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      (contains(github.event.pull_request.labels.*.name, 'release') ||
+       contains(github.event.pull_request.labels.*.name, 'release:minor') ||
+       contains(github.event.pull_request.labels.*.name, 'release:major'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # push the tag
+      actions: write         # dispatch release.yml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: true
+
+      - name: Tag the merge commit with the next version
+        id: tag
+        env:
+          SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Idempotent: a re-run, or a second release label, must not tag twice.
+          existing=$(git tag --points-at "$SHA" --list 'v*' | head -n1)
+          if [ -n "$existing" ]; then
+            echo "Merge commit $SHA is already tagged $existing; nothing to do."
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Latest final release; pre-release tags (v1.3.0-rc1) are skipped.
+          last=$(git tag --list 'v*' --sort=-v:refname \
+                 | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+          [ -n "$last" ] || last=v0.0.0
+          IFS=. read -r major minor patch <<< "${last#v}"
+
+          bump=patch
+          for l in $LABELS; do
+            case "$l" in
+              release:major) bump=major ;;
+              release:minor) [ "$bump" = major ] || bump=minor ;;
+            esac
+          done
+          case "$bump" in
+            major) next="v$((major + 1)).0.0" ;;
+            minor) next="v${major}.$((minor + 1)).0" ;;
+            patch) next="v${major}.${minor}.$((patch + 1))" ;;
+          esac
+
+          echo "Last release $last, $bump bump -> $next (PR #$PR, $SHA)"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$next" -m "inkshelf $next" "$SHA"
+          git push origin "refs/tags/$next"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+
+      - name: Start the release build for the tag
+        if: steps.tag.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" \
+            --ref "${{ github.event.repository.default_branch }}" -f tag="$TAG"
+          echo "::notice::Tagged $TAG and started release.yml for it."
