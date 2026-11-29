@@ -18,6 +18,7 @@
 
 #include "httpd.h"
 #include "config.h"
+#include "library.h"
 
 static int g_fail;
 
@@ -114,6 +115,44 @@ static void test_safe_name(void)
 
     httpd_safe_name("...", out, sizeof out);
     CHECK(strcmp(out, "book.bin") == 0, "dots-only -> default");
+}
+
+static void test_build_filename(void)
+{
+    printf("download filenames (UTF-8 titles):\n");
+    const char *epub = "application/epub+zip";
+    char out[256];
+
+    library_build_filename("\xD0\x92\xD0\xBE\xD0\xB9\xD0\xBD\xD0\xB0 "
+                           "\xD0\xB8 \xD0\xBC\xD0\xB8\xD1\x80",
+                           epub, NULL, out, sizeof out);
+    CHECK(strcmp(out, "\xD0\x92\xD0\xBE\xD0\xB9\xD0\xBD\xD0\xB0 "
+                      "\xD0\xB8 \xD0\xBC\xD0\xB8\xD1\x80.epub") == 0,
+          "Cyrillic title kept, not collapsed to book");
+
+    /* Heap copies, so ASan flags any read past the terminator. */
+    char *cut = strdup("A\xD0");
+    library_build_filename(cut, epub, NULL, out, sizeof out);
+    CHECK(strcmp(out, "A.epub") == 0, "title ending mid-character is not over-read");
+    free(cut);
+
+    char *lead = strdup("\xF0");
+    library_build_filename(lead, epub, NULL, out, sizeof out);
+    CHECK(strcmp(out, "book.epub") == 0, "lone 4-byte lead -> default");
+    free(lead);
+
+    library_build_filename("a\x80\xBF" "b\xC0\xAF" "c", epub, NULL, out, sizeof out);
+    CHECK(strcmp(out, "a_b_c.epub") == 0, "malformed bytes replaced with _");
+
+    /* 60 two-byte characters = 120 bytes, over the base-name cap. */
+    char longt[121];
+    for (int i = 0; i < 60; i++) { longt[2*i] = '\xD0'; longt[2*i+1] = '\xAF'; }
+    longt[120] = '\0';
+    library_build_filename(longt, epub, NULL, out, sizeof out);
+    size_t base = strlen(out) - strlen(".epub");
+    CHECK(base <= 96 && base % 2 == 0 &&
+          strcmp(out + base, ".epub") == 0,
+          "cap never splits a multibyte character");
 }
 
 /* Drive one upload through the parser and assert the file landed intact. */
@@ -389,6 +428,7 @@ static void test_config(void)
 int main(void)
 {
     test_safe_name();
+    test_build_filename();
     test_multipart();
     test_deploy();
     test_local_ip();
