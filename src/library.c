@@ -105,24 +105,32 @@ const char *library_ext_for(const char *mime, const char *url)
     return ".bin";
 }
 
-/* Byte length of the UTF-8 sequence starting with c; 1 for invalid leads. */
-static int utf8_seq_len(unsigned char c)
+/* Length of the well-formed UTF-8 sequence at p, or 0 if p does not start
+ * one: a stray continuation byte, an overlong or out-of-range lead, or a
+ * sequence cut short — including by the string's NUL terminator, so a title
+ * that ends mid-character is never read past its end. ASCII returns 1. */
+static int utf8_seq_len(const char *p)
 {
+    unsigned char c = (unsigned char)p[0];
+    int len;
     if (c < 0x80) return 1;
-    if ((c & 0xE0) == 0xC0) return 2;
-    if ((c & 0xF0) == 0xE0) return 3;
-    if ((c & 0xF8) == 0xF0) return 4;
-    return 1;
+    if (c >= 0xC2 && c <= 0xDF) len = 2;
+    else if ((c & 0xF0) == 0xE0) len = 3;
+    else if (c >= 0xF0 && c <= 0xF4) len = 4;
+    else return 0;
+    for (int i = 1; i < len; i++)
+        if (((unsigned char)p[i] & 0xC0) != 0x80) return 0;
+    return len;
 }
 
-/* True for characters safe in FAT/ext4 filenames. Bytes >= 0x80 (non-ASCII,
- * e.g. Cyrillic titles in UTF-8) are kept as-is: isalnum() is ASCII-only in
- * the C locale, and rejecting them collapsed every Russian title into "_",
- * trimmed to empty — so all downloads fell back to the same "book" name and
- * overwrote each other. */
+/* True for ASCII characters safe in FAT/ext4 filenames. Non-ASCII is handled
+ * by the caller: whole UTF-8 characters (e.g. Cyrillic titles) are kept, since
+ * isalnum() is ASCII-only in the C locale and rejecting them collapsed every
+ * Russian title into "_", trimmed to empty — so all downloads fell back to the
+ * same "book" name and overwrote each other. */
 static int name_char_ok(unsigned char c)
 {
-    return c >= 0x80 || isalnum(c) || c == ' ' || c == '-' || c == '_' ||
+    return isalnum(c) || c == ' ' || c == '-' || c == '_' ||
            c == '(' || c == ')' || c == '[' || c == ']' ||
            c == ',' || c == '.' || c == '\'' || c == '&' || c == '+';
 }
@@ -142,15 +150,19 @@ int library_build_filename(const char *title, const char *mime,
     int prev_us = 0;
     for (const char *p = title ? title : ""; *p; ) {
         unsigned char c = (unsigned char)*p;
-        int len = utf8_seq_len(c);
-        /* Never split a multibyte character at the cap boundary. */
-        if (n + (size_t)len > cap) break;
-        if (name_char_ok(c)) {
+        int len = utf8_seq_len(p);
+        int keep = len > 1 || (len == 1 && name_char_ok(c));
+        if (len == 0) len = 1;          /* malformed byte: replace and move on */
+        if (keep) {
+            /* Never split a multibyte character at the cap boundary. */
+            if (n + (size_t)len > cap) break;
             memcpy(out + n, p, (size_t)len);
             n += (size_t)len;
             prev_us = 0;
-        } else {
-            if (!prev_us) { out[n++] = '_'; prev_us = 1; }
+        } else if (!prev_us) {
+            if (n + 1 > cap) break;
+            out[n++] = '_';
+            prev_us = 1;
         }
         p += len;
     }
