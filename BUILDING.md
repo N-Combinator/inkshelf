@@ -233,8 +233,14 @@ platforms for now.
 
 ## Cutting a release
 
-`.github/workflows/release.yml` does the whole thing on a `v*` tag — nobody has
-to build a release binary by hand:
+The usual way: put the **`release`** label on a pull request. When it is merged
+(or if the label is added after the merge), `.github/workflows/release-on-label.yml`
+tags the merge commit with the next patch version and starts the release build
+for it. `release:minor` and `release:major` bump those parts instead. A merge
+without a label ships nothing — the change goes out with the next labelled merge.
+
+By hand works too. `.github/workflows/release.yml` does the whole thing on a
+`v*` tag — nobody has to build a release binary by hand:
 
 ```bash
 git tag v1.2.0
