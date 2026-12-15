@@ -8,21 +8,23 @@ name: release-on-label
 #   release:minor    -> next minor version   (v1.3.1 -> v1.4.0)
 #   release:major    -> next major version   (v1.3.1 -> v2.0.0)
 #
-# The label may be added before the merge or after it. Merges without a label
-# ship nothing; they wait for the next labelled merge or a hand-pushed tag.
+# The label must be on the pull request when it is merged. Merges without a
+# label ship nothing; they wait for the next labelled merge or a hand-pushed tag.
 #
-# pull_request_target, not pull_request: a merged PR from a fork would otherwise
-# get a read-only token and could not push the tag. That is safe here because
-# no code from the pull request is checked out or run — only git metadata of
-# the merge commit already on main is read.
+# Triggered by the push to main that a merge makes, not by pull_request_target:
+# GitHub blocks pull_request_target by default in public repositories since
+# 2026-12-02 (runs end in startup_failure), and plain pull_request gives fork
+# PRs a read-only token. A push to main always runs with this repository's
+# token. The pull request is looked up from the merge commit; no code from it
+# is run — only git metadata of the commit already on main is read.
 #
 # A tag pushed with GITHUB_TOKEN does not trigger other workflows, so the tag
 # push alone would never start release.yml. It is dispatched explicitly with
 # the tag as input instead (dispatch is the one event GITHUB_TOKEN may start).
 
 on:
-  pull_request_target:
-    types: [closed, labeled]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -34,30 +36,51 @@ concurrency:
 
 jobs:
   tag:
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.base.ref == github.event.repository.default_branch &&
-      (contains(github.event.pull_request.labels.*.name, 'release') ||
-       contains(github.event.pull_request.labels.*.name, 'release:minor') ||
-       contains(github.event.pull_request.labels.*.name, 'release:major'))
     runs-on: ubuntu-latest
     permissions:
       contents: write        # push the tag
       actions: write         # dispatch release.yml
+      pull-requests: read    # find the merged PR and its labels
     steps:
+      - name: Find the merged pull request and its release label
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # The PR whose merge produced this exact commit; direct pushes have
+          # none. Prints "<number> <label> <label>...", or nothing.
+          read -r number labels < <(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" \
+            --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$SHA\")][0]
+                  | select(. != null) | \"\\(.number) \\([.labels[].name] | join(\" \"))\"") || true
+          if [ -z "${number:-}" ]; then
+            echo "No merged pull request for $SHA; nothing to release."
+            exit 0
+          fi
+          case " $labels " in
+            *" release "*|*" release:minor "*|*" release:major "*)
+              echo "PR #$number has a release label ($labels)."
+              echo "number=$number" >> "$GITHUB_OUTPUT"
+              echo "labels=$labels" >> "$GITHUB_OUTPUT" ;;
+            *) echo "PR #$number has no release label; nothing to release." ;;
+          esac
+
       - uses: actions/checkout@v4
+        if: steps.pr.outputs.number != ''
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: true
 
       - name: Tag the merge commit with the next version
         id: tag
+        if: steps.pr.outputs.number != ''
         env:
-          SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
-          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.sha }}
+          LABELS: ${{ steps.pr.outputs.labels }}
+          PR: ${{ steps.pr.outputs.number }}
         run: |
           set -euo pipefail
           # Idempotent: a re-run, or a second release label, must not tag twice.
