@@ -86,16 +86,23 @@ int main(void)
     CHECK(waitpid(-1, &status, WNOHANG) == -1, "no scanner children remain");
     unlink(scanner); unlink(lock); unlink(log); unlink(counter); rmdir(dir);
 
-    CHECK(library_scan_needed("U740.6.8.4473"), "firmware 6.8 needs the scanner");
-    CHECK(library_scan_needed("6.10.123"), "firmware 6.10 needs the scanner");
-    CHECK(library_scan_needed("U626.5.20.1"), "firmware 5.x needs the scanner");
-    CHECK(!library_scan_needed("U743G.6.11.1023"), "firmware 6.11 relies on BookReady");
-    CHECK(!library_scan_needed("6.12.5"), "newer firmware relies on BookReady");
-    CHECK(!library_scan_needed("U1040.7.0.1"), "firmware 7.x relies on BookReady");
-    CHECK(library_scan_needed(NULL) && library_scan_needed("") &&
-          library_scan_needed("unknown"), "an unreadable version gets the scanner");
-    library_scan_configure("U743G.6.11.1023");
+    /* RK3566 build (InkPad One): BookReady is enough from 6.11. */
+    CHECK(library_scan_needed("U740.6.8.4473", 1), "rk3566: firmware 6.8 needs the scanner");
+    CHECK(library_scan_needed("6.10.123", 1), "rk3566: firmware 6.10 needs the scanner");
+    CHECK(library_scan_needed("U626.5.20.1", 1), "rk3566: firmware 5.x needs the scanner");
+    CHECK(!library_scan_needed("U1040.6.11.1023", 1), "rk3566: firmware 6.11 relies on BookReady");
+    CHECK(!library_scan_needed("6.12.5", 1), "rk3566: newer firmware relies on BookReady");
+    CHECK(!library_scan_needed("U1040.7.0.1", 1), "rk3566: firmware 7.x relies on BookReady");
+    CHECK(library_scan_needed(NULL, 1) && library_scan_needed("", 1) &&
+          library_scan_needed("unknown", 1), "rk3566: an unreadable version gets the scanner");
+    /* B288 build: BookReady does not index new books even on 6.11 (#99). */
+    CHECK(library_scan_needed("U743G.6.11.1023", 0), "b288: InkPad 4 on 6.11 needs the scanner");
+    CHECK(library_scan_needed("U740.6.8.4473", 0), "b288: firmware 6.8 needs the scanner");
+    CHECK(library_scan_needed("6.12.5", 0) && library_scan_needed("U1040.7.0.1", 0),
+          "b288: newer firmware still gets the scanner");
+    CHECK(LIBRARY_SCAN_RK3566 == 0, "the host build is not mistaken for the rk3566 build");
+    library_scan_configure("U1040.6.11.1023", 1);
     CHECK(library_scan_request() == 0 && waitpid(-1, &status, WNOHANG) == -1,
-          "requests on 6.11 start nothing");
+          "requests on rk3566 6.11 start nothing");
     return failures ? 1 : 0;
 }

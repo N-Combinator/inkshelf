@@ -28,9 +28,10 @@ static int inkshelf_handler(int type, int par1, int par2)
          * bottom wraps to the top — an InkPad One on 6.11 showed the book
          * page split in two, 136 px out of place. */
         SetPanelType(PANEL_DISABLED);
-        /* Firmware 6.8 lists new books only after a scanner pass; 6.11 does it
-         * on BookReady, and a scan there would just flash its progress screen. */
-        library_scan_configure(GetSoftwareVersion());
+        /* Most readers list new books only after a scanner pass. RK3566
+         * readers on 6.11+ do it on BookReady, and a scan there would just
+         * flash its progress screen; a B288 reader on 6.11 does not (#99). */
+        library_scan_configure(GetSoftwareVersion(), LIBRARY_SCAN_RK3566);
         ui_fonts_open();
         /* Bring WiFi up at launch. The firmware still powers the radio down on
          * its idle timer, so this is only the initial connect — each network

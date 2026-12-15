@@ -13,9 +13,10 @@
  * buttons become a natural "refresh" gesture.
  *
  * BookPreparing/BookReady notifications are delivered on refresh and exit, on
- * the UI thread; on 6.11 and newer that alone lists the book. On older firmware
- * httpd.c also requests a library scan as soon as an upload is saved, which
- * does not depend on touching this screen (see library_scan.h).
+ * the UI thread; on RK3566 readers with 6.11 and newer that alone lists the
+ * book. Everywhere else httpd.c also requests a library scan as soon as an
+ * upload is saved, which does not depend on touching this screen (see
+ * library_scan.h).
  */
 
 #include <ctype.h>
