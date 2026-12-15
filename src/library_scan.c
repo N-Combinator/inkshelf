@@ -169,8 +169,10 @@ int library_scan_run(const char *scanner, const char *lock_path,
  * is before the WiFi Drop server thread exists. */
 static int g_scan_enabled;
 
-int library_scan_needed(const char *fw)
+int library_scan_needed(const char *fw, int rk3566)
 {
+    /* Only the RK3566 build has a confirmed case where BookReady is enough. */
+    if (!rk3566) return 1;
     /* Versions look like "U740.6.8.4473" or "6.8.4473": take the first
      * "<major>.<minor>" that starts at the beginning or right after a dot. */
     for (const char *p = fw; p && *p; p++) {
@@ -178,15 +180,15 @@ int library_scan_needed(const char *fw)
         int major, minor;
         if (sscanf(p, "%d.%d", &major, &minor) != 2) continue;
         /* BookReady is confirmed on 6.11 (InkPad One); older firmware or an
-         * unreadable version gets the scanner, which is confirmed on 6.8. */
+         * unreadable version gets the scanner. */
         return major < 6 || (major == 6 && minor < 11);
     }
     return 1;
 }
 
-void library_scan_configure(const char *fw)
+void library_scan_configure(const char *fw, int rk3566)
 {
-    g_scan_enabled = library_scan_needed(fw);
+    g_scan_enabled = library_scan_needed(fw, rk3566);
 }
 
 int library_scan_request(void)
