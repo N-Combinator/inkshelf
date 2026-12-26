@@ -79,6 +79,7 @@ typedef struct {
     int loaded;
     int is_root;            /* this is a catalog's entry feed (root), not a drill-down */
     int remember;           /* typed by hand: save it once it has opened (see browse_load) */
+    char *save_url;         /* what to save then, if a login came in between */
     char filter[FILTER_CAP];   /* local title/author filter ("" = show all) */
     char err[HTTP_ERR_LEN];
 } browse_state;
@@ -208,14 +209,15 @@ static void browse_load(browse_state *b, const char *url)
     if (b->feed) { opds_feed_free(b->feed); b->feed = NULL; }
     browse_clear_items(b);
     b->ok = 0;
+    int asked = b->need_login;
     b->need_login = 0;
     b->err[0] = '\0';
     b->loaded = 1;
 
     char *buf = NULL;
     size_t len = 0;
-    char *final = NULL;
-    int rc = http_get_mem(b->url, &buf, &len, &final, b->err, sizeof(b->err));
+    char *final = NULL, *lasting = NULL;
+    int rc = http_get_mem(b->url, &buf, &len, &final, &lasting, b->err, sizeof(b->err));
     if (final) {
         /* Continue from where the server sent us (typically http to https):
          * relative links and the login belong to that address. */
@@ -224,6 +226,8 @@ static void browse_load(browse_state *b, const char *url)
     }
     if (rc != 0) {
         b->need_login = rc == HTTP_NEED_LOGIN;
+        if (!b->save_url) b->save_url = lasting;
+        else free(lasting);
         return;
     }
 
@@ -249,21 +253,28 @@ static void browse_load(browse_state *b, const char *url)
             snprintf(b->err, sizeof(b->err), "Not valid OPDS (%lu bytes): %s",
                      (unsigned long)len, head);
         free(buf);
+        free(lasting);
         return;
     }
     free(buf);
     browse_build_items(b);
     b->ok = 1;
 
-    auth_save(b->url);      /* the login, if one was needed, works: keep it */
+    /* This address wanted a login and now accepts it: keep it. Success alone
+     * proves nothing, as the feed may be public. */
+    if (asked) auth_save(b->url);
 
     /* Only an address that really served a catalog is worth keeping: saving on
      * entry would fill the picker with typos. */
     if (b->remember) {
         b->remember = 0;
-        catalogs_add(b->url, b->feed->title);
+        /* After a login b->url was loaded directly: b->save_url has the
+         * address from before. */
+        const char *save = b->save_url ? b->save_url : lasting;
+        catalogs_add(save ? save : b->url, b->feed->title);
         g_custom_url[0] = '\0';
     }
+    free(lasting);
 
     /* A catalog's entry feed defines the "whole library" search scope. Capture
      * its search link (if any) so the main screen can search globally and so
@@ -463,7 +474,7 @@ static int run_server_search(const char *shref, const char *base, const char *qu
         char *buf = NULL;
         size_t len = 0;
         char err[HTTP_ERR_LEN];
-        if (http_get_mem(sabs, &buf, &len, NULL, err, sizeof(err)) != 0) {
+        if (http_get_mem(sabs, &buf, &len, NULL, NULL, err, sizeof(err)) != 0) {
             Message(ICON_WARNING, "Search", err, 2500);
             return -1;
         }
@@ -560,6 +571,9 @@ static void login_pass_cb(char *text)
     if (!self || !text || !text[0]) return;     /* cancelled */
 
     browse_state *b = self->data;
+    /* A login in the address would win over the one just typed. */
+    auth_strip_url(b->url);
+    if (b->save_url) auth_strip_url(b->save_url);
     int rc = auth_set(b->url, trim_spaces(g_login_user), text);
     memset(g_login_pass, 0, sizeof g_login_pass);
     if (rc != 0) {
@@ -721,6 +735,7 @@ static void browse_destroy(screen_t *self)
             g_login_screen = NULL;
         }
         free(b->url);
+        free(b->save_url);
         if (b->feed) opds_feed_free(b->feed);
         browse_clear_items(b);
         free(b);
@@ -1093,8 +1108,17 @@ static void custom_kbd_cb(char *text)
     nav_push(c);
 }
 
+static int host_has_catalog(const char *server)
+{
+    for (int i = 0; i < catalogs_count(); i++)
+        if (auth_same_host(catalogs_get(i)->url, server)) return 1;
+    return 0;
+}
+
 /* Forget a saved catalog, and its login unless another saved catalog on the
- * same server still needs it. */
+ * same server still needs it. The catalog may have redirected to where its
+ * login belongs, so logins for hosts without any saved catalog go as well:
+ * better to ask for one again than to keep a password nobody can remove. */
 static void catalog_remove_saved(int idx)
 {
     const saved_catalog *c = catalogs_get(idx);
@@ -1102,9 +1126,11 @@ static void catalog_remove_saved(int idx)
     char url[CATALOG_URL_MAX];
     snprintf(url, sizeof url, "%s", c->url);
     catalogs_remove(idx);
+    int needed = 0;
     for (int i = 0; i < catalogs_count(); i++)
-        if (auth_same_server(catalogs_get(i)->url, url)) return;
-    auth_forget(url);
+        needed |= auth_same_server(catalogs_get(i)->url, url);
+    if (!needed) auth_forget(url);
+    auth_prune(host_has_catalog);
 }
 
 static void catalog_open(screen_t *self, int idx)

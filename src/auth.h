@@ -8,7 +8,8 @@
  *
  * Saved logins live in their own file, by default
  *   /mnt/ext1/system/config/inkshelf-logins.txt
- * one per line as "SERVER<TAB>user<TAB>password". The password is stored as
+ * one per line as "SERVER<TAB>user<TAB>password", followed by "<TAB>digest" if
+ * the server uses HTTP Digest instead of Basic authentication. The password is stored as
  * plain text: the reader offers no key store, and anything the app could
  * decrypt by itself, so could whoever holds the reader. It is kept out of
  * inkshelf-catalogs.txt so that file can still be shared, and so an older
@@ -35,11 +36,19 @@ int auth_get(const char *url, char user[AUTH_USER_MAX], char pass[AUTH_PASS_MAX]
 
 /*
  * Use this login for the server of `url` from now on, for this session only
- * until auth_save() is called. Replaces an earlier one. Returns -1 if the user
+ * until auth_save() is called. Replaces an earlier one, which stays on disk
+ * until then. Returns -1 if the user
  * name is empty or contains ':' (HTTP Basic cannot express that), if a value is
  * too long or has control characters, or if `url` has no host.
  */
 int auth_set(const char *url, const char *user, const char *pass);
+
+/* Record which kind of login the server of `url` just asked for: HTTP Digest or
+ * Basic. The next auth_set() for it takes that over. */
+void auth_asked_for(const char *url, int digest);
+
+/* Does the login for the server of `url` use HTTP Digest? */
+int auth_is_digest(const char *url);
 
 /* Keep the login for the server of `url` across restarts. Call it once the
  * server has accepted the login. Returns 0 on success or if there is nothing to
@@ -50,8 +59,18 @@ int auth_save(const char *url);
  * success or if there was none, -1 on I/O failure. */
 int auth_forget(const char *url);
 
+/* Forget every login whose server ("scheme://host[:port]") `keep` returns 0
+ * for. Returns 0 on success, -1 on I/O failure. */
+int auth_prune(int (*keep)(const char *server));
+
 /* Do both addresses point at the same server (scheme, host and port)? */
 int auth_same_server(const char *a, const char *b);
+
+/* The same, whatever the scheme and port. */
+int auth_same_host(const char *a, const char *b);
+
+/* Remove "user:password@" from `url`. */
+void auth_strip_url(char *url);
 
 /*
  * Override the file path (used by host tests) and forget the loaded logins.

@@ -28,6 +28,8 @@ static int has(const char *url, const char *user, const char *pass)
 
 static int none(const char *url) { return auth_get(url, NULL, NULL) == -1; }
 
+static int keep_long(const char *server) { return auth_same_host(server, "long"); }
+
 int main(void)
 {
     char tmpl[] = "/tmp/inkshelf_logins_XXXXXX";
@@ -82,6 +84,25 @@ int main(void)
     auth_load();
     CHECK(has("https://books.example/", "mia", "neu"), "the new password is on disk");
 
+    CHECK(auth_set("https://books.example/", "mia", "vertippt") == 0 &&
+          auth_set("http://other/", "o", "o") == 0 && auth_save("http://other/") == 0,
+          "a login is mistyped, then another server's is saved");
+    auth_load();
+    CHECK(has("https://books.example/", "mia", "neu"), "the one that worked is still on disk");
+    CHECK(auth_forget("http://other/") == 0, "forget the other one");
+
+    CHECK(!auth_is_digest("https://books.example/"), "Basic unless the server asks for Digest");
+    auth_asked_for("http://calibre:8080/", 1);
+    CHECK(auth_set("http://calibre:8080/", "c", "d") == 0 && auth_is_digest("http://calibre:8080/x") &&
+          auth_save("http://calibre:8080/") == 0, "Digest is taken over from the server");
+    auth_load();
+    CHECK(has("http://calibre:8080/", "c", "d") && auth_is_digest("http://calibre:8080/") &&
+          !auth_is_digest("https://books.example/"), "and survives a reload");
+    auth_asked_for("http://calibre:8080/", 0);
+    CHECK(auth_set("http://calibre:8080/", "c", "d") == 0 && !auth_is_digest("http://calibre:8080/"),
+          "a server can change back to Basic");
+    CHECK(auth_forget("http://calibre:8080/") == 0, "forget it");
+
     huge[AUTH_PASS_MAX - 1] = '\0';
     CHECK(auth_set("http://long/", "u", huge) == 0 && auth_save("http://long/") == 0,
           "longest password accepted");
@@ -93,6 +114,23 @@ int main(void)
     CHECK(none("https://books.example/") && has("http://long/", "u", huge),
           "only that login is gone from disk");
     CHECK(auth_forget("https://unknown/") == 0, "forgetting an unknown server is fine");
+
+    CHECK(auth_set("https://long:8443/", "u", "x") == 0 && auth_save("https://long:8443/") == 0 &&
+          auth_set("http://gone/", "u", "x") == 0 && auth_save("http://gone/") == 0 &&
+          auth_prune(keep_long) == 0, "prune");
+    auth_load();
+    CHECK(none("http://gone/") && has("http://long/", "u", huge) && has("https://long:8443/", "u", "x"),
+          "only logins for other hosts are gone from disk");
+
+    printf("addresses:\n");
+    CHECK(auth_same_host("http://NAS:80/a", "https://nas:8443") && !auth_same_host("http://nas", "http://nas2"),
+          "same host, whatever the scheme and port");
+    CHECK(auth_same_host("http://[::1]:8080/", "https://[::1]/") && !auth_same_host("http://[::1]/", "http://[::2]/"),
+          "IPv6 hosts are not cut at a colon");
+    char u1[] = "https://a:b@c@host/x@y", u2[] = "host/x@y";
+    auth_strip_url(u1);
+    auth_strip_url(u2);
+    CHECK(!strcmp(u1, "https://host/x@y") && !strcmp(u2, "host/x@y"), "user info is removed, a path is not");
 
     printf("limits and hand edits:\n");
     for (int i = 0; i < AUTH_MAX + 3; i++) {

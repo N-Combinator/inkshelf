@@ -125,7 +125,7 @@ native PocketBook library.
 
 #### Catalogs with a login
 
-If the server asks for a user name and password (HTTP Basic authentication, as
+If the server asks for a user name and password (HTTP Basic or Digest authentication, as
 used by Grimmory, Calibre-Web and others), a login screen appears: press OK or
 tap, then enter both. Once the login has worked it is saved and used for
 everything on that server, including search and downloads. Links to other servers

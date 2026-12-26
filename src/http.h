@@ -23,12 +23,15 @@
  * GET `url` into a freshly allocated, NUL-terminated buffer.
  * On success returns 0, sets *out_buf (caller frees) and *out_len.
  * If `final_url` is not NULL it receives the address that answered after any
- * redirects (caller frees; also for HTTP_NEED_LOGIN; may be NULL).
+ * redirects (caller frees; also for HTTP_NEED_LOGIN; may be NULL). If
+ * `lasting_url` is not NULL it receives the address to remember: it
+ * includes permanent redirects, but not temporary ones (caller frees; also
+ * for HTTP_NEED_LOGIN; may be NULL).
  * On failure returns HTTP_NEED_LOGIN or -1 and writes a message into err (if
  * non-NULL).
  */
 int http_get_mem(const char *url, char **out_buf, size_t *out_len,
-                 char **final_url, char *err, size_t errsz);
+                 char **final_url, char **lasting_url, char *err, size_t errsz);
 
 /*
  * Apply inkshelf's TLS settings (see http.c for why peer verification is off)

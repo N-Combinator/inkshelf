@@ -21,19 +21,25 @@
 
 #define AUTH_PATH_LEN   512
 #define AUTH_SERVER_MAX 300     /* scheme + host name (253) + port */
-#define AUTH_LINE_MAX   (AUTH_SERVER_MAX + AUTH_USER_MAX + AUTH_PASS_MAX + 8)
+#define AUTH_LINE_MAX   (AUTH_SERVER_MAX + AUTH_USER_MAX + AUTH_PASS_MAX + 16)
+
+typedef struct {
+    char user[AUTH_USER_MAX];       /* "" = none */
+    char pass[AUTH_PASS_MAX];
+    int digest;                     /* the server wants HTTP Digest */
+} credentials;
 
 typedef struct {
     char server[AUTH_SERVER_MAX];   /* canonical "scheme://host[:port]" */
-    char user[AUTH_USER_MAX];
-    char pass[AUTH_PASS_MAX];
-    int saved;                      /* belongs in the file */
+    credentials now;                /* in use */
+    credentials saved;              /* last ones that worked: on disk */
 } login;
 
 static char g_path[AUTH_PATH_LEN] = INKSHELF_LOGINS_PATH;
 static login g_logins[AUTH_MAX];    /* most recently set first */
 static int g_count;
 static int g_loaded;
+static char g_digest_server[AUTH_SERVER_MAX];   /* last one to ask for Digest */
 
 void auth_set_path(const char *path)
 {
@@ -131,15 +137,18 @@ void auth_load(void)
         char *pass = strchr(user, '\t');
         if (!pass) continue;
         *pass++ = '\0';
+        char *kind = strchr(pass, '\t');
+        if (kind) *kind++ = '\0';
 
         login *l = &g_logins[g_count];
         char server[AUTH_SERVER_MAX];
         if (server_of(line, server) != 0 || !valid_login(user, pass)) continue;
         if (find_server(server) >= 0) continue;
         strcpy(l->server, server);
-        strcpy(l->user, user);
-        strcpy(l->pass, pass);
-        l->saved = 1;
+        strcpy(l->saved.user, user);
+        strcpy(l->saved.pass, pass);
+        l->saved.digest = kind && strcmp(kind, "digest") == 0;
+        l->now = l->saved;
         g_count++;
     }
     fclose(f);
@@ -178,10 +187,12 @@ static int write_file(void)
     if (!out) { close(fd); remove(tmp); return -1; }
 
     fputs("# inkshelf logins (plain text!): SERVER<TAB>user<TAB>password\n", out);
-    for (int i = 0; i < g_count; i++)
-        if (g_logins[i].saved)
-            fprintf(out, "%s\t%s\t%s\n", g_logins[i].server, g_logins[i].user,
-                    g_logins[i].pass);
+    for (int i = 0; i < g_count; i++) {
+        const credentials *c = &g_logins[i].saved;
+        if (c->user[0])
+            fprintf(out, "%s\t%s\t%s%s\n", g_logins[i].server, c->user, c->pass,
+                    c->digest ? "\tdigest" : "");
+    }
 
     int bad = ferror(out);
     if (fclose(out) != 0 || bad) { remove(tmp); return -1; }
@@ -196,9 +207,25 @@ int auth_get(const char *url, char user[AUTH_USER_MAX], char pass[AUTH_PASS_MAX]
     if (server_of(url, server) != 0) return -1;
     int i = find_server(server);
     if (i < 0) return -1;
-    if (user) strcpy(user, g_logins[i].user);
-    if (pass) strcpy(pass, g_logins[i].pass);
+    if (user) strcpy(user, g_logins[i].now.user);
+    if (pass) strcpy(pass, g_logins[i].now.pass);
     return 0;
+}
+
+int auth_is_digest(const char *url)
+{
+    ensure_loaded();
+    char server[AUTH_SERVER_MAX];
+    int i = server_of(url, server) == 0 ? find_server(server) : -1;
+    return i >= 0 && g_logins[i].now.digest;
+}
+
+void auth_asked_for(const char *url, int digest)
+{
+    char server[AUTH_SERVER_MAX];
+    if (server_of(url, server) != 0) return;
+    if (digest) strcpy(g_digest_server, server);
+    else if (strcmp(g_digest_server, server) == 0) g_digest_server[0] = '\0';
 }
 
 int auth_set(const char *url, const char *user, const char *pass)
@@ -206,10 +233,12 @@ int auth_set(const char *url, const char *user, const char *pass)
     ensure_loaded();
     login l = {0};
     if (server_of(url, l.server) != 0 || !valid_login(user, pass)) return -1;
-    strcpy(l.user, user);
-    strcpy(l.pass, pass);
+    strcpy(l.now.user, user);
+    strcpy(l.now.pass, pass);
+    l.now.digest = strcmp(l.server, g_digest_server) == 0;
 
     int at = find_server(l.server);
+    if (at >= 0) l.saved = g_logins[at].saved;      /* stays until auth_save() */
     if (at < 0) at = g_count < AUTH_MAX ? g_count++ : AUTH_MAX - 1;
     memmove(&g_logins[1], &g_logins[0], (size_t)at * sizeof g_logins[0]);
     g_logins[0] = l;
@@ -222,11 +251,24 @@ int auth_save(const char *url)
     char server[AUTH_SERVER_MAX];
     if (server_of(url, server) != 0) return 0;
     int i = find_server(server);
-    if (i < 0 || g_logins[i].saved) return 0;
-    g_logins[i].saved = 1;
+    if (i < 0) return 0;
+    login *l = &g_logins[i];
+    if (strcmp(l->now.user, l->saved.user) == 0 &&
+        strcmp(l->now.pass, l->saved.pass) == 0 && l->now.digest == l->saved.digest)
+        return 0;
+    credentials before = l->saved;
+    l->saved = l->now;
     if (write_file() == 0) return 0;
-    g_logins[i].saved = 0;
+    l->saved = before;
     return -1;
+}
+
+static void drop(int i)
+{
+    memmove(&g_logins[i], &g_logins[i + 1],
+            (size_t)(g_count - i - 1) * sizeof g_logins[0]);
+    g_count--;
+    memset(&g_logins[g_count], 0, sizeof g_logins[0]);
 }
 
 int auth_forget(const char *url)
@@ -236,17 +278,46 @@ int auth_forget(const char *url)
     if (server_of(url, server) != 0) return 0;
     int i = find_server(server);
     if (i < 0) return 0;
-    memmove(&g_logins[i], &g_logins[i + 1],
-            (size_t)(g_count - i - 1) * sizeof g_logins[0]);
-    g_count--;
-    memset(&g_logins[g_count], 0, sizeof g_logins[0]);
-    /* Written even if this login was never saved: an older one for the same
-     * server may still be in the file. */
+    drop(i);
     return write_file();
+}
+
+int auth_prune(int (*keep)(const char *server))
+{
+    ensure_loaded();
+    int before = g_count;
+    for (int i = g_count - 1; i >= 0; i--)
+        if (!keep(g_logins[i].server)) drop(i);
+    return g_count == before ? 0 : write_file();
 }
 
 int auth_same_server(const char *a, const char *b)
 {
     char sa[AUTH_SERVER_MAX], sb[AUTH_SERVER_MAX];
     return server_of(a, sa) == 0 && server_of(b, sb) == 0 && strcmp(sa, sb) == 0;
+}
+
+/* Cut a canonical server down to its host: "https://nas:80" -> "nas". */
+static const char *host_of(char *server)
+{
+    char *host = strstr(server, "://") + 3;
+    char *port = strrchr(host, ':');
+    if (port && !strchr(port, ']')) *port = '\0';   /* not inside "[::1]" */
+    return host;
+}
+
+int auth_same_host(const char *a, const char *b)
+{
+    char sa[AUTH_SERVER_MAX], sb[AUTH_SERVER_MAX];
+    return server_of(a, sa) == 0 && server_of(b, sb) == 0 &&
+           strcmp(host_of(sa), host_of(sb)) == 0;
+}
+
+void auth_strip_url(char *url)
+{
+    char *p = strstr(url, "://");
+    p = p ? p + 3 : url;
+    size_t n = strcspn(p, "/?#");
+    for (size_t i = n; i > 0; i--)
+        if (p[i - 1] == '@') { memmove(p, p + i, strlen(p + i) + 1); return; }
 }

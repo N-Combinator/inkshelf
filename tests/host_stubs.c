@@ -36,6 +36,7 @@
 #include <curl/curl.h>
 
 #include "auth.h"
+#include "http.h"
 #include "catalogs.h"
 
 /* A feed with a navigation entry, a book entry, a templated search link and
@@ -505,6 +506,16 @@ void InkViewMain(int (*h)(int, int, int))
           strcmp(catalogs_get(0)->url, "https://private.example/opds") == 0 &&
           auth_get("https://private.example/", NULL, NULL) == 0,
           "the login works and the https address is saved");
+    char *body = NULL, *final = NULL, *lasting = NULL, herr[HTTP_ERR_LEN];
+    size_t blen = 0;
+    CHECK(http_get_mem("http://temp.example/opds", &body, &blen, &final, &lasting,
+                       herr, sizeof herr) == 0 &&
+          final && !strcmp(final, "https://private.example/opds") &&
+          lasting && !strcmp(lasting, "http://temp.example/opds"),
+          "a temporary redirect is followed, but not to be remembered");
+    free(body);
+    free(final);
+    free(lasting);
     nav_req = g_nreq;
     h(EVT_KEYPRESS, IV_KEY_OK, 0);
     CHECK(requested_since(nav_req, "https://private.example/fiction.xml"),
@@ -673,6 +684,10 @@ CURLcode curl_easy_perform(CURL *c)
         s->status = 301;
         return CURLE_OK;
     }
+    if (strstr(g_last_url, "http://temp.example")) {    /* elsewhere tomorrow */
+        s->status = 302;
+        return CURLE_OK;
+    }
     if (strstr(g_last_url, "private.example") &&
         (strcmp(s->user, "mia") != 0 || strcmp(s->pass, "geheim") != 0)) {
         s->status = 401;
@@ -703,7 +718,7 @@ CURLcode curl_easy_getinfo(CURL *c, int info, ...)
         *va_arg(ap, char **) = s->url;
     } else if (info == CURLINFO_REDIRECT_URL) {
         static char to[] = "https://private.example/opds";
-        *va_arg(ap, char **) = s->status == 301 ? to : NULL;
+        *va_arg(ap, char **) = s->status == 301 || s->status == 302 ? to : NULL;
     }
     va_end(ap);
     return CURLE_OK;
