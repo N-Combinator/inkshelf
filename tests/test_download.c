@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include "inkview.h"
 #include <curl/curl.h>
+#include "auth.h"
 #include "download.h"
 
 static int failures;
@@ -38,6 +39,8 @@ struct stub_curl {
 };
 struct stub_multi { CURL *easy; CURLMsg msg; int has_msg; };
 static long verify_peer, verify_host, total_timeout, connect_timeout;
+static char sent_user[64], sent_pass[64];
+static char sent_url[128], *redirect_to;
 static long http_status = 200;
 static int send_byte, complete, online = 1, connect_calls, ready_calls, prepare_calls;
 static int easy_handles, multi_handles;
@@ -79,6 +82,8 @@ int dl_test_rename(const char *from, const char *to)
     return rename(from, to);
 }
 
+static void set_text(char dst[64], const char *src) { snprintf(dst, 64, "%s", src ? src : ""); }
+
 CURL *curl_easy_init(void)
 {
     easy_handles++;
@@ -98,6 +103,9 @@ CURLcode curl_easy_setopt(CURL *c, int opt, ...)
     case CURLOPT_SSL_VERIFYHOST: verify_host = va_arg(ap, long); break;
     case CURLOPT_TIMEOUT: total_timeout = va_arg(ap, long); break;
     case CURLOPT_CONNECTTIMEOUT: connect_timeout = va_arg(ap, long); break;
+    case CURLOPT_USERNAME: set_text(sent_user, va_arg(ap, char *)); break;
+    case CURLOPT_PASSWORD: set_text(sent_pass, va_arg(ap, char *)); break;
+    case CURLOPT_URL: snprintf(sent_url, sizeof sent_url, "%s", va_arg(ap, char *)); break;
     default: break;
     }
     va_end(ap);
@@ -114,7 +122,8 @@ CURLcode curl_easy_getinfo(CURL *c, int info, ...)
     (void)c;
     va_list ap;
     va_start(ap, info);
-    if (info == CURLINFO_RESPONSE_CODE) *va_arg(ap, long *) = http_status;
+    if (info == CURLINFO_RESPONSE_CODE) *va_arg(ap, long *) = redirect_to ? 302 : http_status;
+    if (info == CURLINFO_REDIRECT_URL) *va_arg(ap, char **) = redirect_to;
     va_end(ap);
     return CURLE_OK;
 }
@@ -403,6 +412,52 @@ static void test_wifi_timeout(const char *final, const char *tmp)
           "cancelling during WiFi wake-up also releases the pending job");
 }
 
+/* The book is fetched by its own curl handle, which must log in like the feed's
+ * did — but only on the server the login belongs to, redirects included. */
+static void test_login_and_redirects(const char *final, const char *tmp)
+{
+    char err[DL_ERR_MAX], path[DL_PATH_MAX];
+    auth_set_path("/nonexistent/inkshelf-logins.txt");
+    CHECK(auth_set("https://books.example/opds", "mia", "geheim") == 0, "login set");
+
+    download_job *job = download_start("https://books.example/dl/1", "Test",
+                                       "application/epub+zip", err);
+    if (!job) { CHECK(0, "redirected download starts"); return; }
+    CHECK(!strcmp(sent_user, "mia") && !strcmp(sent_pass, "geheim"),
+          "book download logs in on the catalog's server");
+
+    send_byte = complete = 1;
+    redirect_to = "https://cdn.example/dl/1";
+    CHECK(download_step(job, path, err) == 1 && !strcmp(sent_url, redirect_to),
+          "a redirect is followed");
+    CHECK(!sent_user[0] && !sent_pass[0], "another server never receives the login");
+    redirect_to = NULL;
+    CHECK(download_step(job, path, err) == 0, "the redirected download completes");
+    download_destroy(job);
+    FILE *f = fopen(final, "rb");
+    long size = -1;
+    if (f) { fseek(f, 0, SEEK_END); size = ftell(f); fclose(f); }
+    CHECK(size == 1, "the redirect's own body is not part of the book");
+    unlink(final);
+
+    static char loop[] = "https://books.example/dl/1", file[] = "file:///etc/passwd";
+    redirect_to = file;
+    job = download_start(loop, "Test", "application/epub+zip", err);
+    CHECK(job && download_step(job, path, err) == -1 && strstr(err, "unsupported"),
+          "a redirect to a local file is refused");
+    download_destroy(job);
+    redirect_to = loop;
+    job = download_start(loop, "Test", "application/epub+zip", err);
+    int rc = 1;
+    for (int i = 0; job && rc == 1 && i < 20; i++) rc = download_step(job, path, err);
+    CHECK(rc == -1 && strstr(err, "Too many redirects"), "a redirect loop ends");
+    download_destroy(job);
+    redirect_to = NULL;
+    send_byte = complete = 0;
+    CHECK(access(tmp, F_OK) != 0, "no partial file is left behind");
+    auth_set_path(NULL);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/inkshelf-dl-test.XXXXXX";
@@ -417,6 +472,7 @@ int main(void)
     test_response_errors(final, tmp);
     test_wifi_timeout(final, tmp);
     test_failure_recovery(final, tmp);
+    test_login_and_redirects(final, tmp);
     rmdir(dir);
     return failures ? 1 : 0;
 }

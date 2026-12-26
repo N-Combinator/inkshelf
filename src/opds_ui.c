@@ -18,10 +18,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "inkview.h"
 
 #include "app.h"
+#include "auth.h"
 #include "catalogs.h"
 #include "download.h"
 #include "http.h"
@@ -35,11 +37,18 @@
 #define SB_PAD      24
 #define FILTER_CAP  80
 
+/* The SDK's inkview.h defines the flag that hides what is typed; the host test
+ * stub does not. Without it the keyboard still works, just readable. */
+#ifndef KBD_PASSWORD
+#define KBD_PASSWORD 0
+#endif
+
 static screen_t *make_browse(const char *url, int is_root);
 static screen_t *make_book_detail(const opds_entry *e, const char *base_url);
 
 /* Header + centred body + footer; used for loading/error states. */
-static void draw_center_message(const char *title, const char *msg)
+static void draw_center_message(const char *title, const char *msg,
+                                const char *footer)
 {
     int w = ScreenWidth();
     int cy = ui_header_height();
@@ -50,7 +59,7 @@ static void draw_center_message(const char *title, const char *msg)
     ui_draw_header(title);
     SetFont(f->item, DGRAY);
     DrawTextRect(24, cy, w - 48, ch, msg, ALIGN_CENTER | VALIGN_MIDDLE);
-    ui_draw_footer("Back to return");
+    ui_draw_footer(footer);
     ui_flush_full();
 }
 
@@ -66,6 +75,7 @@ typedef struct {
     int display_count;
     int has_next;
     int ok;
+    int need_login;         /* the server answered 401 */
     int loaded;
     int is_root;            /* this is a catalog's entry feed (root), not a drill-down */
     int remember;           /* typed by hand: save it once it has opened (see browse_load) */
@@ -193,18 +203,29 @@ static void browse_load(browse_state *b, const char *url)
     free(b->url);
     b->url = nu;
 
-    draw_center_message("OPDS Catalog", "Loading...");
+    draw_center_message("OPDS Catalog", "Loading...", "Back to return");
 
     if (b->feed) { opds_feed_free(b->feed); b->feed = NULL; }
     browse_clear_items(b);
     b->ok = 0;
+    b->need_login = 0;
     b->err[0] = '\0';
     b->loaded = 1;
 
     char *buf = NULL;
     size_t len = 0;
-    if (http_get_mem(b->url, &buf, &len, b->err, sizeof(b->err)) != 0)
+    char *final = NULL;
+    int rc = http_get_mem(b->url, &buf, &len, &final, b->err, sizeof(b->err));
+    if (final) {
+        /* Continue from where the server sent us (typically http to https):
+         * relative links and the login belong to that address. */
+        free(b->url);
+        b->url = final;
+    }
+    if (rc != 0) {
+        b->need_login = rc == HTTP_NEED_LOGIN;
         return;
+    }
 
     b->feed = opds_parse(buf, len);
     if (!b->feed) {
@@ -227,6 +248,8 @@ static void browse_load(browse_state *b, const char *url)
     free(buf);
     browse_build_items(b);
     b->ok = 1;
+
+    auth_save(b->url);      /* the login, if one was needed, works: keep it */
 
     /* Only an address that really served a catalog is worth keeping: saving on
      * entry would fill the picker with typos. */
@@ -305,12 +328,34 @@ static void draw_scroll_hint(int y)
     DrawLine(SB_PAD, y + NAV_HINT_H - 1, w - SB_PAD, y + NAV_HINT_H - 1, LGRAY);
 }
 
+/* The server answered 401. Say what typing a password here would expose before
+ * offering the keyboard: http is readable by anyone on the way, and https goes
+ * out without checking the server's certificate (see http_apply_tls). */
+static void draw_login_needed(const browse_state *b)
+{
+    const char *what = auth_get(b->url, NULL, NULL) == 0
+        ? "The server did not accept this user name and password."
+        : "This catalog needs a user name and password.";
+    const char *risk = strncasecmp(b->url, "https://", 8) == 0
+        ? "The connection is encrypted, but inkshelf cannot verify the server. "
+          "Only log in on a network you trust."
+        : "This address is not encrypted (http://): anyone on the network can "
+          "read the password.";
+    char body[URLCAP + 320];
+    snprintf(body, sizeof body, "%s\n\n%s\n\n%s", what, b->url, risk);
+    draw_center_message("Login", body, "OK or tap to log in \xC2\xB7 Back");
+}
+
 static void browse_show(screen_t *self)
 {
     browse_state *b = self->data;
     const char *title = (b->ok && b->feed && b->feed->title)
                         ? b->feed->title : "OPDS Catalog";
 
+    if (b->need_login) {
+        draw_login_needed(b);
+        return;
+    }
     if (!b->ok) {
         /* Show the real error, the URL we tried, and where the full request
          * log lives, so a failure can be diagnosed straight from the screen. */
@@ -319,7 +364,7 @@ static void browse_show(screen_t *self)
                  b->err[0] ? b->err : "No data",
                  b->url ? b->url : "(none)",
                  "/mnt/ext1/inkshelf.log");
-        draw_center_message(title, body);
+        draw_center_message(title, body, "Back to return");
         return;
     }
 
@@ -408,11 +453,11 @@ static int run_server_search(const char *shref, const char *base, const char *qu
         snprintf(tmpl, sizeof(tmpl), "%s", sabs);
     } else {
         /* rel="search" points at an OpenSearch description doc; fetch it. */
-        draw_center_message("Search", "Loading...");
+        draw_center_message("Search", "Loading...", "Back to return");
         char *buf = NULL;
         size_t len = 0;
         char err[HTTP_ERR_LEN];
-        if (http_get_mem(sabs, &buf, &len, err, sizeof(err)) != 0) {
+        if (http_get_mem(sabs, &buf, &len, NULL, err, sizeof(err)) != 0) {
             Message(ICON_WARNING, "Search", err, 2500);
             return -1;
         }
@@ -488,9 +533,77 @@ static void filter_open(browse_state *b, screen_t *self)
                  (int)sizeof(g_filter_query) - 1, 0, filter_kbd_cb);
 }
 
+/* ---- login (two on-screen keyboards, then the feed is loaded again) - */
+
+static screen_t *g_login_screen;            /* the feed waiting for a login */
+static char g_login_user[AUTH_USER_MAX];
+static char g_login_pass[AUTH_PASS_MAX];
+
+static char *trim_spaces(char *text)
+{
+    while (*text == ' ') text++;
+    size_t n = strlen(text);
+    while (n > 0 && text[n - 1] == ' ') text[--n] = '\0';
+    return text;
+}
+
+static void login_pass_cb(char *text)
+{
+    screen_t *self = g_login_screen;
+    g_login_screen = NULL;
+    if (!self || !text || !text[0]) return;     /* cancelled */
+
+    browse_state *b = self->data;
+    int rc = auth_set(b->url, trim_spaces(g_login_user), text);
+    memset(g_login_pass, 0, sizeof g_login_pass);
+    if (rc != 0) {
+        Message(ICON_WARNING, "Login",
+                "This user name or password cannot be used.", 2500);
+        return;
+    }
+    browse_load(b, b->url);
+    browse_show(self);
+}
+
+static void login_ask_password(void)
+{
+    if (!g_login_screen) return;
+    g_login_pass[0] = '\0';
+    OpenKeyboard("Password", g_login_pass, (int)sizeof(g_login_pass) - 1,
+                 KBD_PASSWORD, login_pass_cb);
+}
+
+static void login_user_cb(char *text)
+{
+    if (!text || !trim_spaces(text)[0]) {
+        g_login_screen = NULL;
+        return;
+    }
+    if (text != g_login_user)
+        snprintf(g_login_user, sizeof g_login_user, "%s", text);
+    /* This runs while the first keyboard is closing; let it finish before
+     * opening the second one. */
+    SetHardTimer("login", login_ask_password, 100);
+}
+
+static void login_start(screen_t *self)
+{
+    const browse_state *b = self->data;
+    g_login_screen = self;
+    /* After a rejected login the name is offered again, ready to be fixed. */
+    if (auth_get(b->url, g_login_user, NULL) != 0) g_login_user[0] = '\0';
+    OpenKeyboard("User name", g_login_user, (int)sizeof(g_login_user) - 1, 0,
+                 login_user_cb);
+}
+
 static int browse_key(screen_t *self, int key)
 {
     browse_state *b = self->data;
+
+    if (b->need_login && ui_nav_classify(key) == UI_NAV_SELECT) {
+        login_start(self);
+        return 1;
+    }
 
     /* IV_KEY_MENU is the code InkView actually sends for the Menu key (evdev
      * KEY_MENU is a different number and never matched on-device, so Menu —
@@ -556,6 +669,10 @@ static int browse_pointer(screen_t *self, int x, int y)
         return 1;
     }
     browse_state *b = self->data;
+    if (b->need_login) {
+        login_start(self);
+        return 1;
+    }
     if (!b->ok) return 0;
 
     /* Tap on the search bar (between header and first row). At the root the
@@ -593,6 +710,10 @@ static void browse_destroy(screen_t *self)
     browse_state *b = self->data;
     if (b) {
         if (g_filter_origin == b) { g_filter_origin = NULL; g_filter_screen = NULL; }
+        if (g_login_screen == self) {
+            ClearTimer(login_ask_password);
+            g_login_screen = NULL;
+        }
         free(b->url);
         if (b->feed) opds_feed_free(b->feed);
         browse_clear_items(b);
@@ -957,9 +1078,7 @@ static void custom_kbd_cb(char *text)
 {
     if (!text) return;
     /* A stray space from the on-screen keyboard is not part of the address. */
-    while (*text == ' ') text++;
-    size_t n = strlen(text);
-    while (n > 0 && text[n - 1] == ' ') text[--n] = '\0';
+    text = trim_spaces(text);
     if (!text[0]) return;
 
     screen_t *c = make_browse(text, 1);   /* user's chosen entry feed = root */
@@ -968,13 +1087,27 @@ static void custom_kbd_cb(char *text)
     nav_push(c);
 }
 
+/* Forget a saved catalog, and its login unless another saved catalog on the
+ * same server still needs it. */
+static void catalog_remove_saved(int idx)
+{
+    const saved_catalog *c = catalogs_get(idx);
+    if (!c) return;
+    char url[CATALOG_URL_MAX];
+    snprintf(url, sizeof url, "%s", c->url);
+    catalogs_remove(idx);
+    for (int i = 0; i < catalogs_count(); i++)
+        if (auth_same_server(catalogs_get(i)->url, url)) return;
+    auth_forget(url);
+}
+
 static void catalog_open(screen_t *self, int idx)
 {
     catalog_state *st = self->data;
     int saved = catalogs_count();
 
     if (st->removing) {
-        catalogs_remove(idx);
+        catalog_remove_saved(idx);
         catalog_set_removing(self, 0);
         return;
     }
