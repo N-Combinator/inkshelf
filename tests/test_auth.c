@@ -50,6 +50,9 @@ int main(void)
     CHECK(none("https://books.example@evil.test/"), "not when the name is only user info");
     CHECK(none("https://evil.test/https://books.example/"), "not when the name is only a path");
     CHECK(none("https://evil.test\\@books.example/"), "not after a backslash");
+    CHECK(none("https://books.example\\@evil.test/"), "nor before one: curl connects to evil.test");
+    CHECK(none("https://books.example\\:x@evil.test/"), "nor with a password after it");
+    CHECK(has("https://books.example/a\\b", "mia", "p\\ss: \"w\xC3\xB6rt\" "), "a backslash in the path is harmless");
     CHECK(none("ftp://books.example/"), "not for other schemes");
     CHECK(auth_same_server("nas:80/a", "http://NAS/b"), "a missing scheme means http");
     CHECK(!auth_same_server("", ""), "no host is no server");

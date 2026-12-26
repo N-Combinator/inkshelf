@@ -58,9 +58,11 @@ static int server_of(const char *url, char out[AUTH_SERVER_MAX])
     else if (strncasecmp(url, "http://", 7) == 0) p = url + 7;
     else if (strstr(url, "://")) return -1;
 
-    /* A backslash ends the host too: parsers disagree on whether it starts the
-     * path, and a wrong guess must not send a login elsewhere. */
-    size_t n = strcspn(p, "/?#\\");
+    size_t n = strcspn(p, "/?#");
+    /* Parsers disagree on whether a backslash ends the host: in
+     * "http://a\\@b/" some see a, while curl connects to b. Such an address
+     * belongs to no server, so that a wrong guess cannot send a login away. */
+    if (memchr(p, '\\', n)) return -1;
     for (size_t i = n; i > 0; i--)
         if (p[i - 1] == '@') { p += i; n -= i; break; }
     while (n > 0 && isspace((unsigned char)p[n - 1])) n--;

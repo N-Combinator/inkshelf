@@ -229,8 +229,8 @@ static void browse_load(browse_state *b, const char *url)
 
     b->feed = opds_parse(buf, len);
     if (!b->feed) {
-        /* Include the start of the payload: if the server returned an HTML
-         * block/error page instead of OPDS XML, this makes it obvious. */
+        /* Include the start of the payload, so that it is obvious what the
+         * server returned instead of OPDS XML. */
         char head[60] = "";
         if (buf) {
             size_t n = len < sizeof(head) - 1 ? len : sizeof(head) - 1;
@@ -240,8 +240,14 @@ static void browse_load(browse_state *b, const char *url)
             }
             head[n] = '\0';
         }
-        snprintf(b->err, sizeof(b->err), "Not valid OPDS (%lu bytes): %s",
-                 (unsigned long)len, head);
+        const char *h = head + strspn(head, " ");
+        if (strncasecmp(h, "<!doctype html", 14) == 0 || strncasecmp(h, "<html", 5) == 0)
+            snprintf(b->err, sizeof(b->err),
+                     "The server sent a web page instead of a catalog, "
+                     "maybe the login page of an access proxy.");
+        else
+            snprintf(b->err, sizeof(b->err), "Not valid OPDS (%lu bytes): %s",
+                     (unsigned long)len, head);
         free(buf);
         return;
     }

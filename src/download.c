@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -23,6 +24,7 @@ struct download_job {
     int attached;
     int pct;
     int hops;               /* redirects followed so far */
+    int want_html;          /* the catalog offers the book itself as HTML */
     size_t written;
     struct timespec started, last_data;
     char path[DL_PATH_MAX], tmp[DL_PATH_MAX];
@@ -79,6 +81,7 @@ download_job *download_start(const char *url, const char *title, const char *mim
 #define FAIL(msg) do { snprintf(errbuf, DL_ERR_MAX, "%s", (msg)); \
     download_destroy(job); return NULL; } while (0)
     if (!job) FAIL("Out of memory");
+    job->want_html = mime && strncasecmp(mime, "text/html", 9) == 0;
     char dir[DL_PATH_MAX], fname[256];
     if (library_dir(dir, sizeof dir) != 0) FAIL("Cannot determine library directory");
     if (library_ensure_dir(dir) != 0) FAIL("Cannot create library directory");
@@ -161,10 +164,17 @@ int download_step(download_job *job, char out_path[DL_PATH_MAX],
         }
         long status = 0;
         curl_easy_getinfo(job->curl, CURLINFO_RESPONSE_CODE, &status);
-        if (status >= 400) {
+        if (status >= 300) {    /* also a redirect that leads nowhere */
             snprintf(errbuf, DL_ERR_MAX, "HTTP %ld", status);
             return -1;
         }
+        /* An access proxy answers an expired session or token with its login
+         * page and status 200. That must not replace a book. */
+        char *type = NULL;
+        curl_easy_getinfo(job->curl, CURLINFO_CONTENT_TYPE, &type);
+        if (!job->want_html && type && strncasecmp(type, "text/html", 9) == 0)
+            FAIL("The server sent a web page instead of the book. "
+                 "It may want you to log in again.");
         if (!job->written) FAIL("Empty response");
         int close_rc = fclose(job->fp);
         job->fp = NULL;

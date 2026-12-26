@@ -151,6 +151,7 @@ const char *curl_multi_strerror(CURLMcode);
 #define CURLINFO_RESPONSE_CODE 100
 #define CURLINFO_EFFECTIVE_URL 101
 #define CURLINFO_REDIRECT_URL 102
+#define CURLINFO_CONTENT_TYPE 103
 #define CURLVERSION_NOW 0
 #define CURL_VERSION_SSL (1<<2)
 typedef struct {

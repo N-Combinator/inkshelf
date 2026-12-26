@@ -487,6 +487,13 @@ void InkViewMain(int (*h)(int, int, int))
     h(EVT_KEYPRESS, IV_KEY_BACK, 0);
     CHECK(g_timer == NULL, "leaving the screen cancels the pending keyboard");
 
+    /* A proxy's login page is an error, not an empty catalog to be saved. */
+    g_custom_url_input = "https://webpage.example/opds";
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(screen_has("web page instead of a catalog") && catalogs_count() == 0,
+          "a web page is reported and not saved as a catalog");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);
+
     /* An address typed without https:// that the server redirects there. */
     g_custom_url_input = "moved.example/opds";
     h(EVT_KEYPRESS, IV_KEY_OK, 0);
@@ -674,6 +681,10 @@ CURLcode curl_easy_perform(CURL *c)
     if (strstr(g_last_url, "zzznomatch")) {
         feed = EMPTY_FEED;
         n = sizeof(EMPTY_FEED) - 1;
+    }
+    if (strstr(g_last_url, "webpage.example")) {
+        feed = "<!DOCTYPE html><html><head><title>Log in</title></head></html>";
+        n = strlen(feed);
     }
     if (s->write_cb && s->write_cb((char *)feed, 1, n, s->write_data) != n)
         return CURLE_WRITE_ERROR;

@@ -40,7 +40,7 @@ struct stub_curl {
 struct stub_multi { CURL *easy; CURLMsg msg; int has_msg; };
 static long verify_peer, verify_host, total_timeout, connect_timeout;
 static char sent_user[64], sent_pass[64];
-static char sent_url[128], *redirect_to;
+static char sent_url[128], *redirect_to, *content_type;
 static long http_status = 200;
 static int send_byte, complete, online = 1, connect_calls, ready_calls, prepare_calls;
 static int easy_handles, multi_handles;
@@ -124,6 +124,7 @@ CURLcode curl_easy_getinfo(CURL *c, int info, ...)
     va_start(ap, info);
     if (info == CURLINFO_RESPONSE_CODE) *va_arg(ap, long *) = redirect_to ? 302 : http_status;
     if (info == CURLINFO_REDIRECT_URL) *va_arg(ap, char **) = redirect_to;
+    if (info == CURLINFO_CONTENT_TYPE) *va_arg(ap, char **) = content_type;
     va_end(ap);
     return CURLE_OK;
 }
@@ -368,7 +369,6 @@ static void test_response_errors(const char *final, const char *tmp)
     char out[DL_PATH_MAX], err[DL_ERR_MAX];
     download_job *job;
     reset_environment();
-    (void)final; (void)tmp;
     complete = send_byte = 1;
     http_status = 503;
     job = start_download(err);
@@ -388,6 +388,30 @@ static void test_response_errors(const char *final, const char *tmp)
     download_destroy(job);
     CHECK(ready_calls == 0 && prepare_calls == 0, "failed transfers never announce a book");
 
+    /* A proxy's login page: status 200, but not the book. */
+    static char html[] = "text/html; charset=utf-8";
+    reset_environment();
+    FILE *fp = fopen(final, "wb");
+    if (!fp) { CHECK(0, "existing book fixture opens"); return; }
+    fputs("original book", fp);
+    fclose(fp);
+    complete = send_byte = 1;
+    content_type = html;
+    job = start_download(err);
+    if (!job) return;
+    CHECK(download_step(job, out, err) == -1 && strstr(err, "web page"), "a web page is not a book");
+    download_destroy(job);
+    CHECK(file_equals(final, "original book") && access(tmp, F_OK) != 0 && !ready_calls,
+          "and does not replace the one already there");
+    unlink(final);
+    content_type = NULL;
+    http_status = 302;      /* without a Location */
+    job = start_download(err);
+    if (!job) return;
+    CHECK(download_step(job, out, err) == -1 && strstr(err, "HTTP 302"),
+          "a redirect that leads nowhere is an error");
+    download_destroy(job);
+    http_status = 200;
 }
 
 static void test_wifi_timeout(const char *final, const char *tmp)

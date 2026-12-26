@@ -39,7 +39,8 @@ typedef struct {
 } opds_feed;
 
 /* Parse an OPDS/Atom document. Returns a heap feed (free with
- * opds_feed_free) or NULL on allocation/parse failure. */
+ * opds_feed_free) or NULL on allocation/parse failure, or if it is something
+ * else, such as a web page. */
 opds_feed *opds_parse(const char *xml, unsigned long len);
 void opds_feed_free(opds_feed *feed);
 
