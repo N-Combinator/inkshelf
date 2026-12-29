@@ -147,6 +147,26 @@ Two things to know before you type a password:
   network and poses as your server. Over plain `http://` anyone on the network
   can read it.
 
+#### Custom HTTP headers
+
+An access proxy in front of the server (Pangolin, Cloudflare Access and similar)
+may only let requests through that carry a secret header. Create the text file
+`system/config/inkshelf-headers.txt` in the reader's internal storage over USB
+(`system` may be a hidden folder), with the server and one header per line:
+
+```
+https://books.example.com  P-Access-Token-Id: <token id>
+https://books.example.com  P-Access-Token: <token>
+```
+
+The example is a Pangolin
+[access token](https://docs.pangolin.net/manage/access-control/links). Only
+requests to exactly that server carry the headers, on every feed, search and
+download; a redirect or link to another server does not. They work together with
+a login. Lines starting with `#` are ignored. Like the login, the file is plain
+text and the server's certificate is not verified, so give the token no more
+access than it needs.
+
 ### WiFi Book Drop
 
 1. Make sure the reader is on WiFi, then open **WiFi Book Drop**. inkshelf

@@ -17,6 +17,7 @@
 #include <curl/curl.h>
 #include "auth.h"
 #include "download.h"
+#include "headers.h"
 
 static int failures;
 #define CHECK(c, s) do { int passed = !!(c); \
@@ -41,6 +42,7 @@ struct stub_multi { CURL *easy; CURLMsg msg; int has_msg; };
 static long verify_peer, verify_host, total_timeout, connect_timeout;
 static char sent_user[64], sent_pass[64];
 static char sent_url[128], *redirect_to, *content_type;
+static struct curl_slist *sent_headers;
 static long http_status = 200;
 static int send_byte, complete, online = 1, connect_calls, ready_calls, prepare_calls;
 static int easy_handles, multi_handles;
@@ -82,6 +84,25 @@ int dl_test_rename(const char *from, const char *to)
     return rename(from, to);
 }
 
+struct curl_slist *curl_slist_append(struct curl_slist *list, const char *text)
+{
+    struct curl_slist *n = calloc(1, sizeof *n), *last = list;
+    if (!n || !(n->data = strdup(text))) { free(n); return NULL; }
+    if (!list) return n;
+    while (last->next) last = last->next;
+    last->next = n;
+    return list;
+}
+void curl_slist_free_all(struct curl_slist *list)
+{
+    while (list) {
+        struct curl_slist *next = list->next;
+        free(list->data);
+        free(list);
+        list = next;
+    }
+}
+
 static void set_text(char dst[64], const char *src) { snprintf(dst, 64, "%s", src ? src : ""); }
 
 CURL *curl_easy_init(void)
@@ -105,6 +126,7 @@ CURLcode curl_easy_setopt(CURL *c, int opt, ...)
     case CURLOPT_CONNECTTIMEOUT: connect_timeout = va_arg(ap, long); break;
     case CURLOPT_USERNAME: set_text(sent_user, va_arg(ap, char *)); break;
     case CURLOPT_PASSWORD: set_text(sent_pass, va_arg(ap, char *)); break;
+    case CURLOPT_HTTPHEADER: sent_headers = va_arg(ap, struct curl_slist *); break;
     case CURLOPT_URL: snprintf(sent_url, sizeof sent_url, "%s", va_arg(ap, char *)); break;
     default: break;
     }
@@ -443,18 +465,29 @@ static void test_login_and_redirects(const char *final, const char *tmp)
     char err[DL_ERR_MAX], path[DL_PATH_MAX];
     auth_set_path("/nonexistent/inkshelf-logins.txt");
     CHECK(auth_set("https://books.example/opds", "mia", "geheim") == 0, "login set");
+    char hpath[] = "/tmp/inkshelf_dl_headers_XXXXXX";
+    int fd = mkstemp(hpath);
+    FILE *hf = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!hf) { CHECK(0, "headers file"); return; }
+    fputs("https://books.example X-One: 1\nhttps://books.example X-Two: 2\n", hf);
+    fclose(hf);
+    headers_set_path(hpath);
 
     download_job *job = download_start("https://books.example/dl/1", "Test",
                                        "application/epub+zip", err);
     if (!job) { CHECK(0, "redirected download starts"); return; }
     CHECK(!strcmp(sent_user, "mia") && !strcmp(sent_pass, "geheim"),
           "book download logs in on the catalog's server");
+    CHECK(sent_headers && !strcmp(sent_headers->data, "X-One: 1") && sent_headers->next &&
+          !strcmp(sent_headers->next->data, "X-Two: 2") && !sent_headers->next->next,
+          "and sends that server's custom headers");
 
     send_byte = complete = 1;
     redirect_to = "https://cdn.example/dl/1";
     CHECK(download_step(job, path, err) == 1 && !strcmp(sent_url, redirect_to),
           "a redirect is followed");
     CHECK(!sent_user[0] && !sent_pass[0], "another server never receives the login");
+    CHECK(!sent_headers, "nor the custom headers");
     redirect_to = NULL;
     CHECK(download_step(job, path, err) == 0, "the redirected download completes");
     download_destroy(job);
@@ -480,6 +513,8 @@ static void test_login_and_redirects(const char *final, const char *tmp)
     send_byte = complete = 0;
     CHECK(access(tmp, F_OK) != 0, "no partial file is left behind");
     auth_set_path(NULL);
+    headers_set_path(NULL);
+    unlink(hpath);
 }
 
 int main(void)

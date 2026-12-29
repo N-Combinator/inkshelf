@@ -644,6 +644,25 @@ struct stub_curl {
     long status;
 };
 
+struct curl_slist *curl_slist_append(struct curl_slist *list, const char *text)
+{
+    struct curl_slist *n = calloc(1, sizeof *n), *last = list;
+    if (!n || !(n->data = strdup(text))) { free(n); return NULL; }
+    if (!list) return n;
+    while (last->next) last = last->next;
+    last->next = n;
+    return list;
+}
+void curl_slist_free_all(struct curl_slist *list)
+{
+    while (list) {
+        struct curl_slist *next = list->next;
+        free(list->data);
+        free(list);
+        list = next;
+    }
+}
+
 static void set_text(char dst[64], const char *src) { snprintf(dst, 64, "%s", src ? src : ""); }
 
 CURL *curl_easy_init(void)

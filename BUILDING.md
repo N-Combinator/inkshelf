@@ -155,7 +155,7 @@ It runs, under AddressSanitizer + UBSan:
 
 - unit tests for the dependency-free OPDS parsing code (`xml.c` + `opds.c`),
 - unit tests for the upload HTTP server (`httpd.c`),
-- unit tests for the catalog logins (`auth.c`),
+- unit tests for the catalog logins (`auth.c`) and custom headers (`headers.c`),
 - an integration smoke test that drives the whole app (catalog → browse →
   search → book detail and back) against stub InkView + libcurl.
 
@@ -179,6 +179,7 @@ src/
   config.{c,h}      flat key=value config (PIN storage, inkshelf.conf)
   catalogs.{c,h}    saved custom OPDS catalogs (inkshelf-catalogs.txt)
   auth.{c,h}        logins for OPDS servers (inkshelf-logins.txt)
+  headers.{c,h}     custom HTTP headers per server (inkshelf-headers.txt)
 cmake/                    arm-obreey cross-compile toolchain file
 tests/                    host test gate (no SDK / no network)
 build.sh                  Docker / direct build wrapper (CI-friendly)
