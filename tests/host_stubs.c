@@ -18,6 +18,9 @@
  * And the saved-catalog behaviour: a custom URL that opens is remembered and
  * listed in the picker, one that fails is not (but stays in the keyboard for
  * fixing), and a saved catalog can be removed again.
+ *
+ * And logins: a server that answers 401 leads to the login screen, a rejected
+ * login can be corrected, and one that works is kept until its catalog goes.
  */
 
 #define _POSIX_C_SOURCE 200809L   /* mkstemp */
@@ -32,6 +35,8 @@
 #include "inkview.h"
 #include <curl/curl.h>
 
+#include "auth.h"
+#include "http.h"
 #include "catalogs.h"
 
 /* A feed with a navigation entry, a book entry, a templated search link and
@@ -182,6 +187,9 @@ static int g_root_search_n;
  * with (the app pre-fills it with the last address that failed to open). */
 static const char *g_custom_url_input = "";
 static char g_custom_url_prefill[512];
+/* The same for the two login keyboards. */
+static const char *g_user_input = "", *g_pass_input = "";
+static char g_user_prefill[AUTH_USER_MAX];
 void OpenKeyboard(const char *t, char *b, int m, int f, iv_kbdhandler h)
 {
     (void)f;
@@ -192,6 +200,11 @@ void OpenKeyboard(const char *t, char *b, int m, int f, iv_kbdhandler h)
         snprintf(g_custom_url_prefill, sizeof g_custom_url_prefill, "%s", b);
         q = g_custom_url_input;
     }
+    if (t && strcmp(t, "User name") == 0) {
+        snprintf(g_user_prefill, sizeof g_user_prefill, "%s", b);
+        q = g_user_input;
+    }
+    if (t && strcmp(t, "Password") == 0) q = g_pass_input;
     strncpy(b, q, (size_t)m);
     b[m] = '\0';
     if (h) h(b);
@@ -220,6 +233,11 @@ void InkViewMain(int (*h)(int, int, int))
     if (cfd >= 0) close(cfd);
     unlink(catalogs_path);
     catalogs_set_path(catalogs_path);
+    char logins_path[] = "/tmp/inkshelf_smoke_logins_XXXXXX";
+    int lfd = mkstemp(logins_path);
+    if (lfd >= 0) close(lfd);
+    unlink(logins_path);
+    auth_set_path(logins_path);
 
     h(EVT_INIT, 0, 0);                  /* main menu */
     h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* -> OPDS catalog picker */
@@ -410,6 +428,104 @@ void InkViewMain(int (*h)(int, int, int))
           "removed catalog is gone and the picker is back to its plain form");
     catalogs_load();
     CHECK(catalogs_count() == 0, "removal persists on disk");
+
+    /* --- Login: the server answers 401 until it gets mia / geheim --------- */
+    printf("catalog login:\n");
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);      /* top of the picker */
+    h(EVT_KEYPRESS, IV_KEY_DOWN, 0);
+    h(EVT_KEYPRESS, IV_KEY_DOWN, 0);    /* "Custom URL..." */
+    g_custom_url_input = "http://private.example/opds";
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(screen_has("needs a user name and password") && screen_has("not encrypted"),
+          "a 401 leads to the login screen, with a warning for plain http");
+    CHECK(catalogs_count() == 0, "a catalog is not saved before the login works");
+
+    g_user_input = "mia";
+    g_pass_input = "falsch";
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* user name; the password follows */
+    CHECK(g_timer != NULL, "the password keyboard waits for the first one to close");
+    timer_tick();
+    CHECK(screen_has("did not accept"), "a wrong password is reported");
+    CHECK(access(logins_path, F_OK) != 0, "a rejected login is not written to disk");
+
+    g_pass_input = "geheim";
+    h(EVT_POINTERUP, 300, 500);         /* tapping works as well as OK */
+    CHECK(strcmp(g_user_prefill, "mia") == 0, "the user name is offered again");
+    timer_tick();
+    CHECK(screen_has("Sample Catalog") && screen_has("A Book"),
+          "the right login opens the catalog");
+    CHECK(catalogs_count() == 1, "and the catalog is saved");
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* drill into Fiction */
+    CHECK(screen_has("A Book"), "subfeeds use the login without asking again");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);    /* -> picker */
+
+    auth_load();                        /* forget memory, as a restart would */
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* row 2 is now the saved catalog */
+    CHECK(screen_has("A Book"), "after a restart the saved login is used");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);
+
+    h(EVT_KEYPRESS, IV_KEY_DOWN, 0);
+    h(EVT_KEYPRESS, IV_KEY_DOWN, 0);    /* "Remove a saved catalog..." */
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* remove it */
+    auth_load();
+    CHECK(catalogs_count() == 0 && auth_get("http://private.example/", NULL, NULL) != 0,
+          "removing the catalog removes its login from disk");
+
+    /* Leaving while the password keyboard is still pending. */
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);
+    h(EVT_KEYPRESS, IV_KEY_DOWN, 0);
+    h(EVT_KEYPRESS, IV_KEY_DOWN, 0);
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* "Custom URL..." -> 401 again */
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_timer != NULL, "login started");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);
+    CHECK(g_timer == NULL, "leaving the screen cancels the pending keyboard");
+
+    /* A proxy's login page is an error, not an empty catalog to be saved. */
+    g_custom_url_input = "https://webpage.example/opds";
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(screen_has("web page instead of a catalog") && catalogs_count() == 0,
+          "a web page is reported and not saved as a catalog");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);
+
+    /* An address typed without https:// that the server redirects there. */
+    g_custom_url_input = "moved.example/opds";
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(screen_has("https://private.example/opds") && !screen_has("not encrypted"),
+          "after a redirect to https the login is asked for the https address");
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    timer_tick();
+    CHECK(screen_has("A Book") && catalogs_count() == 1 &&
+          strcmp(catalogs_get(0)->url, "https://private.example/opds") == 0 &&
+          auth_get("https://private.example/", NULL, NULL) == 0,
+          "the login works and the https address is saved");
+    char *body = NULL, *final = NULL, *lasting = NULL, herr[HTTP_ERR_LEN];
+    size_t blen = 0;
+    CHECK(http_get_mem("http://temp.example/opds", &body, &blen, &final, &lasting,
+                       herr, sizeof herr) == 0 &&
+          final && !strcmp(final, "https://private.example/opds") &&
+          lasting && !strcmp(lasting, "http://temp.example/opds"),
+          "a temporary redirect is followed, but not to be remembered");
+    free(body);
+    free(final);
+    free(lasting);
+    nav_req = g_nreq;
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(requested_since(nav_req, "https://private.example/fiction.xml"),
+          "relative links continue on https");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);
+    h(EVT_KEYPRESS, IV_KEY_UP, 0);      /* leave the picker on its first row */
+    unlink(catalogs_path);
+    unlink(logins_path);
     unlink(catalogs_path);
 
     h(EVT_KEYPRESS, IV_KEY_BACK, 0);    /* pop catalog picker -> main menu */
@@ -523,7 +639,12 @@ void download_destroy(download_job *job) { if (job) { g_dl_active--; free(job); 
 struct stub_curl {
     size_t (*write_cb)(char *, size_t, size_t, void *);
     void *write_data;
+    char user[64], pass[64];
+    char url[512];
+    long status;
 };
+
+static void set_text(char dst[64], const char *src) { snprintf(dst, 64, "%s", src ? src : ""); }
 
 CURL *curl_easy_init(void)
 {
@@ -540,7 +661,11 @@ CURLcode curl_easy_setopt(CURL *c, int opt, ...)
     else if (opt == CURLOPT_WRITEDATA)
         s->write_data = va_arg(ap, void *);
     else if (opt == CURLOPT_URL)
-        record_request(va_arg(ap, const char *));
+        { snprintf(s->url, sizeof s->url, "%s", va_arg(ap, const char *)); record_request(s->url); }
+    else if (opt == CURLOPT_USERNAME)
+        set_text(s->user, va_arg(ap, const char *));
+    else if (opt == CURLOPT_PASSWORD)
+        set_text(s->pass, va_arg(ap, const char *));
     va_end(ap);
     return CURLE_OK;
 }
@@ -554,9 +679,27 @@ CURLcode curl_easy_perform(CURL *c)
     size_t n = sizeof(SAMPLE_FEED) - 1;
     if (strstr(g_last_url, "unreachable"))
         return CURLE_COULDNT_CONNECT;
+    s->status = 200;
+    if (strstr(g_last_url, "http://moved.example")) {   /* -> https, as a proxy does */
+        s->status = 301;
+        return CURLE_OK;
+    }
+    if (strstr(g_last_url, "http://temp.example")) {    /* elsewhere tomorrow */
+        s->status = 302;
+        return CURLE_OK;
+    }
+    if (strstr(g_last_url, "private.example") &&
+        (strcmp(s->user, "mia") != 0 || strcmp(s->pass, "geheim") != 0)) {
+        s->status = 401;
+        return CURLE_OK;
+    }
     if (strstr(g_last_url, "zzznomatch")) {
         feed = EMPTY_FEED;
         n = sizeof(EMPTY_FEED) - 1;
+    }
+    if (strstr(g_last_url, "webpage.example")) {
+        feed = "<!DOCTYPE html><html><head><title>Log in</title></head></html>";
+        n = strlen(feed);
     }
     if (s->write_cb && s->write_cb((char *)feed, 1, n, s->write_data) != n)
         return CURLE_WRITE_ERROR;
@@ -565,12 +708,17 @@ CURLcode curl_easy_perform(CURL *c)
 
 CURLcode curl_easy_getinfo(CURL *c, int info, ...)
 {
-    (void)c;
+    struct stub_curl *s = c;
     va_list ap;
     va_start(ap, info);
     if (info == CURLINFO_RESPONSE_CODE) {
         long *out = va_arg(ap, long *);
-        *out = 200;
+        *out = s->status;
+    } else if (info == CURLINFO_EFFECTIVE_URL) {
+        *va_arg(ap, char **) = s->url;
+    } else if (info == CURLINFO_REDIRECT_URL) {
+        static char to[] = "https://private.example/opds";
+        *va_arg(ap, char **) = s->status == 301 || s->status == 302 ? to : NULL;
     }
     va_end(ap);
     return CURLE_OK;

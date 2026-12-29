@@ -248,12 +248,22 @@ static void test_malformed(void)
 {
     printf("robustness:\n");
     opds_feed *f = opds_parse("not xml at all", 14);
-    /* No tags -> empty feed, but must not crash and must free cleanly. */
-    CHECK(f != NULL && f->entry_count == 0, "plain text -> empty feed");
+    CHECK(f == NULL, "plain text is not a feed");
     opds_feed_free(f);
 
     f = opds_parse("", 0);
-    CHECK(f != NULL && f->entry_count == 0, "empty input -> empty feed");
+    CHECK(f == NULL, "empty input is not a feed");
+    opds_feed_free(f);
+
+    static const char page[] = "<!DOCTYPE html><html><head><title>Log in</title>"
+                               "</head><body><h1>Log in</h1></body></html>";
+    f = opds_parse(page, sizeof page - 1);
+    CHECK(f == NULL, "a web page (a proxy's login page) is not an empty catalog");
+    opds_feed_free(f);
+
+    static const char empty[] = "<?xml version=\"1.0\"?><a:feed xmlns:a=\"http://www.w3.org/2005/Atom\"/>";
+    f = opds_parse(empty, sizeof empty - 1);
+    CHECK(f != NULL && f->entry_count == 0, "a feed without entries is one, with any prefix");
     opds_feed_free(f);
 }
 

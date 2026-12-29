@@ -135,10 +135,11 @@ PocketBook firmware's libcurl is built against **NSS**, not OpenSSL. NSS ignores
 database), so supplying a CA file always failed the handshake with
 `CURLE_SSL_CACERT_BADFILE` (curl error 77). inkshelf therefore disables TLS
 peer/host verification (`CURLOPT_SSL_VERIFYPEER`/`VERIFYHOST` = 0) rather than
-shipping an NSS trust DB. That is an accepted trade-off here: it only fetches
-public OPDS feeds and public-domain books and never sends credentials or writes
-data, so there is nothing for a man-in-the-middle to steal. No CA bundle needs to
-be installed on the device.
+shipping an NSS trust DB. For public feeds and public-domain books there is
+nothing for a man-in-the-middle to steal. A catalog login is different: TLS still
+hides it from passive listeners, but not from someone who impersonates the
+server, so the login screen warns about it. No CA bundle needs to be installed on
+the device.
 
 ## Testing
 
@@ -154,6 +155,7 @@ It runs, under AddressSanitizer + UBSan:
 
 - unit tests for the dependency-free OPDS parsing code (`xml.c` + `opds.c`),
 - unit tests for the upload HTTP server (`httpd.c`),
+- unit tests for the catalog logins (`auth.c`),
 - an integration smoke test that drives the whole app (catalog → browse →
   search → book detail and back) against stub InkView + libcurl.
 
@@ -176,6 +178,7 @@ src/
   httpd.{c,h}       WiFi-drop embedded HTTP upload server
   config.{c,h}      flat key=value config (PIN storage, inkshelf.conf)
   catalogs.{c,h}    saved custom OPDS catalogs (inkshelf-catalogs.txt)
+  auth.{c,h}        logins for OPDS servers (inkshelf-logins.txt)
 cmake/                    arm-obreey cross-compile toolchain file
 tests/                    host test gate (no SDK / no network)
 build.sh                  Docker / direct build wrapper (CI-friendly)

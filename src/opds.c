@@ -51,6 +51,8 @@ typedef struct {
     opds_feed *feed;
     opds_entry *entry;          /* current entry, or NULL at feed level */
     opds_link  *link;           /* pending link being filled, or NULL */
+    int root_seen;
+    int is_atom;                /* the root element is <feed> or <entry> */
     int in_author;
     int cur_is_link;            /* current element is <link> */
     char *text;                 /* accumulated text for current element */
@@ -101,6 +103,10 @@ static void on_start(void *ud, const char *name)
 {
     pstate *s = ud;
     const char *ln = xml_localname(name);
+    if (!s->root_seen) {
+        s->root_seen = 1;
+        s->is_atom = strcmp(ln, "feed") == 0 || strcmp(ln, "entry") == 0;
+    }
     text_reset(s);
     s->cur_is_link = 0;
 
@@ -197,7 +203,7 @@ opds_feed *opds_parse(const char *xml, unsigned long len)
     int rc = xml_parse(xml, (size_t)len, &h);
     text_reset(&st);
 
-    if (rc != 0 || st.oom) {
+    if (rc != 0 || st.oom || !st.is_atom) {
         opds_feed_free(feed);
         return NULL;
     }

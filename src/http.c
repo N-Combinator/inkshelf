@@ -11,16 +11,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include <curl/curl.h>
 
+#include "auth.h"
 #include "http.h"
 #include "net.h"
 
 #define HTTP_UA       "inkshelf/1.0 (PocketBook)"
 #define HTTP_RETRIES  2            /* extra attempts on transient WiFi errors */
 #define HTTP_TIMEOUT  30L
+#define HTTP_MAX_REDIRS 5
 #define HTTP_MAX_BODY (32 * 1024 * 1024)   /* 32 MB cap for in-memory feeds */
 
 /* Diagnostic log on the user partition. Best-effort: if it can't be opened
@@ -123,9 +126,10 @@ static void set_err(char *err, size_t errsz, const char *msg)
  * expects an NSS certificate database — so every attempt to supply a CA file
  * failed the handshake with CURLE_SSL_CACERT_BADFILE (curl 77) no matter how
  * valid the bundle was. Rather than ship and maintain an NSS cert DB, we turn
- * off peer/host verification: inkshelf only fetches public OPDS feeds and
- * public-domain books and never sends credentials or writes anything, so the
- * MITM exposure is acceptable in exchange for catalogs that actually load.
+ * off peer/host verification in exchange for catalogs that actually load.
+ * For public feeds that exposes nothing. A login (see http_set_url) is only
+ * safe from passive eavesdropping, not from someone impersonating the server,
+ * so the login screen says so before the user types a password.
  * Every handle that may fetch https:// must come through here: download.c
  * builds its own handle for books and once skipped it, so catalogs loaded but
  * book downloads failed with NSS's "issuer ... not trusted" on firmware 6.8. */
@@ -133,6 +137,51 @@ void http_apply_tls(CURL *curl)
 {
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+}
+
+int http_set_url(CURL *curl, const char *url)
+{
+    /* curl can follow redirects by itself, but which options it then drops for
+     * another server depends on its version. Following them here means every
+     * hop gets exactly what belongs to that server. */
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    if (curl_easy_setopt(curl, CURLOPT_URL, url) != CURLE_OK) return -1;
+
+    char user[AUTH_USER_MAX], pass[AUTH_PASS_MAX];
+    int login = auth_get(url, user, pass) == 0;
+    curl_easy_setopt(curl, CURLOPT_HTTPAUTH, auth_is_digest(url) ? (long)CURLAUTH_DIGEST
+                                                               : (long)CURLAUTH_BASIC);
+    curl_easy_setopt(curl, CURLOPT_USERNAME, login ? user : NULL);
+    curl_easy_setopt(curl, CURLOPT_PASSWORD, login ? pass : NULL);
+    return 0;
+}
+
+int http_follow_redirect(CURL *curl, int *hops, char *err, size_t errsz)
+{
+    long status = 0;
+    char *to = NULL;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    if (status < 300 || status >= 400) return 0;
+    curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &to);
+    if (!to) return 0;
+
+    if (++*hops > HTTP_MAX_REDIRS) {
+        set_err(err, errsz, "Too many redirects");
+        return -1;
+    }
+    if (strncasecmp(to, "https://", 8) != 0 && strncasecmp(to, "http://", 7) != 0) {
+        set_err(err, errsz, "Redirect to an unsupported address");
+        return -1;
+    }
+    /* `to` belongs to the handle: copy it before changing the handle. */
+    char *url = strdup(to);
+    int rc = url ? http_set_url(curl, url) : -1;
+    free(url);
+    if (rc != 0) {
+        set_err(err, errsz, "out of memory");
+        return -1;
+    }
+    return 1;
 }
 
 /* Transient errors worth a retry: the reader's WiFi drops in and out, so a DNS
@@ -198,12 +247,30 @@ static void membuf_reset(void *ud)
     m->overflow = 0;
 }
 
+/* Is it safe to forget `from` and use `to` from now on? The server says so with
+ * 301 and 308. Proxies often send a mere 302 from http to https, but that
+ * cannot sensibly change either. */
+static int redirect_is_lasting(long status, const char *from, const char *to)
+{
+    if (status == 301 || status == 308) return 1;
+    if (strncasecmp(from, "http://", 7) != 0 || strncasecmp(to, "https://", 8) != 0 ||
+        !auth_same_host(from, to))
+        return 0;
+    from += 7;
+    to += 8;
+    from += strcspn(from, "/?#");
+    to += strcspn(to, "/?#");
+    return strcmp(*from ? from : "/", *to ? to : "/") == 0;
+}
+
 int http_get_mem(const char *url, char **out_buf, size_t *out_len,
-                 char *err, size_t errsz)
+                 char **final_url, char **lasting_url, char *err, size_t errsz)
 {
     if (!url || !out_buf || !out_len) return -1;
     *out_buf = NULL;
     *out_len = 0;
+    if (final_url) *final_url = NULL;
+    if (lasting_url) *lasting_url = NULL;
 
     CURL *curl = curl_easy_init();
     if (!curl) {
@@ -214,11 +281,8 @@ int http_get_mem(const char *url, char **out_buf, size_t *out_len,
     membuf m = {0};
     char curlerr[CURL_ERROR_SIZE] = {0};
 
-    curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &m);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, HTTP_UA);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, HTTP_TIMEOUT);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
@@ -226,12 +290,45 @@ int http_get_mem(const char *url, char **out_buf, size_t *out_len,
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlerr);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");   /* allow gzip */
     http_apply_tls(curl);
+    if (http_set_url(curl, url) != 0) {
+        set_err(err, errsz, "out of memory");
+        curl_easy_cleanup(curl);
+        return -1;
+    }
 
     http_log_env_once();
     http_log("GET %s", url ? url : "(null)");
 
-    int offline = 0;
-    CURLcode rc = http_perform_retry(curl, membuf_reset, &m, &offline);
+    /* `at` is where we are, `lasting` the last address before a redirect that
+     * may be different next time. They are not read back from curl: newer
+     * versions remove a login that is part of the address. */
+    char *at = strdup(url), *lasting = strdup(url);
+    int offline = 0, hops = 0, moved = 0, still_lasting = 1;
+    CURLcode rc;
+    do {
+        membuf_reset(&m);
+        rc = http_perform_retry(curl, membuf_reset, &m, &offline);
+        char *to = NULL;
+        if (rc == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &to);
+        if (to && at) {
+            long code = 0;
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+            still_lasting = still_lasting && redirect_is_lasting(code, at, to);
+            free(at);
+            at = strdup(to);
+            if (still_lasting) { free(lasting); lasting = strdup(to); }
+        }
+        moved = rc == CURLE_OK ? http_follow_redirect(curl, &hops, err, errsz) : 0;
+        if (moved > 0) http_log("  redirect %d", hops);
+    } while (moved > 0);
+    if (moved < 0) {
+        http_log("  redirect refused");
+        free(at);
+        free(lasting);
+        free(m.data);
+        curl_easy_cleanup(curl);
+        return -1;
+    }
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
 
@@ -240,6 +337,8 @@ int http_get_mem(const char *url, char **out_buf, size_t *out_len,
     http_log_snippet(m.data, m.len);
 
     if (rc != CURLE_OK) {
+        free(at);
+        free(lasting);
         if (offline) {
             set_err(err, errsz, "No network connection — check WiFi");
         } else if (m.overflow) {
@@ -257,13 +356,29 @@ int http_get_mem(const char *url, char **out_buf, size_t *out_len,
         curl_easy_cleanup(curl);
         return -1;
     }
+    int need_login = status == 401;
+    if (need_login) {
+        /* Digest does not reveal the password, so prefer it. A server that
+         * names no method at all gets the usual one. */
+        long offered = 0;
+        curl_easy_getinfo(curl, CURLINFO_HTTPAUTH_AVAIL, &offered);
+        auth_asked_for(at, (offered & (long)CURLAUTH_DIGEST) != 0);
+        if (offered && !(offered & (long)(CURLAUTH_BASIC | CURLAUTH_DIGEST)))
+            need_login = 0;
+    }
+    if (final_url && (status < 400 || need_login)) { *final_url = at; at = NULL; }
+    if (lasting_url && (status < 400 || need_login)) { *lasting_url = lasting; lasting = NULL; }
+    free(at);
+    free(lasting);
     if (status >= 400) {
         char msg[HTTP_ERR_LEN];
-        snprintf(msg, sizeof(msg), "HTTP %ld from server", status);
+        snprintf(msg, sizeof(msg), status == 401 && !need_login
+                 ? "HTTP %ld: the server wants a kind of login that inkshelf does not support"
+                 : "HTTP %ld from server", status);
         set_err(err, errsz, msg);
         free(m.data);
         curl_easy_cleanup(curl);
-        return -1;
+        return need_login ? HTTP_NEED_LOGIN : -1;
     }
 
     curl_easy_cleanup(curl);
