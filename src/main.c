@@ -29,8 +29,9 @@ static int inkshelf_handler(int type, int par1, int par2)
          * page split in two, 136 px out of place. */
         SetPanelType(PANEL_DISABLED);
         /* Most readers list new books only after a scanner pass. RK3566
-         * readers on 6.11+ do it on BookReady, and a scan there would just
-         * flash its progress screen; a B288 reader on 6.11 does not (#99). */
+         * readers on 6.11 do it on BookReady, and a scan there would just
+         * flash its progress screen; a B288 reader on 6.11 (#99) and an
+         * RK3566 reader on 7.0 (#103) do not. */
         library_scan_configure(GetSoftwareVersion(), LIBRARY_SCAN_RK3566);
         ui_fonts_open();
         /* Bring WiFi up at launch. The firmware still powers the radio down on

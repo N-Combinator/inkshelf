@@ -86,13 +86,15 @@ int main(void)
     CHECK(waitpid(-1, &status, WNOHANG) == -1, "no scanner children remain");
     unlink(scanner); unlink(lock); unlink(log); unlink(counter); rmdir(dir);
 
-    /* RK3566 build (InkPad One): BookReady is enough from 6.11. */
+    /* RK3566 build (InkPad One): BookReady is enough on 6.11 and later 6.x. */
     CHECK(library_scan_needed("U740.6.8.4473", 1), "rk3566: firmware 6.8 needs the scanner");
     CHECK(library_scan_needed("6.10.123", 1), "rk3566: firmware 6.10 needs the scanner");
     CHECK(library_scan_needed("U626.5.20.1", 1), "rk3566: firmware 5.x needs the scanner");
     CHECK(!library_scan_needed("U1040.6.11.1023", 1), "rk3566: firmware 6.11 relies on BookReady");
-    CHECK(!library_scan_needed("6.12.5", 1), "rk3566: newer firmware relies on BookReady");
-    CHECK(!library_scan_needed("U1040.7.0.1", 1), "rk3566: firmware 7.x relies on BookReady");
+    CHECK(!library_scan_needed("6.12.5", 1), "rk3566: later 6.x firmware relies on BookReady");
+    /* PocketBook Q on 7.0: the book showed up only after a reboot (#103). */
+    CHECK(library_scan_needed("U5084.7.0.284", 1) && library_scan_needed("U1040.7.0.1", 1) &&
+          library_scan_needed("8.1.2", 1), "rk3566: firmware 7.x and newer needs the scanner");
     CHECK(library_scan_needed(NULL, 1) && library_scan_needed("", 1) &&
           library_scan_needed("unknown", 1), "rk3566: an unreadable version gets the scanner");
     /* B288 build: BookReady does not index new books even on 6.11 (#99). */

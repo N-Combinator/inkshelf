@@ -217,9 +217,9 @@ same thing plus device discovery; see [BUILDING.md](BUILDING.md).)
 
 After a successful OPDS download or WiFi upload, inkshelf requests a firmware
 library scan. The one exception is the RK3566 build (InkPad One and similar)
-on firmware 6.11 or newer, which lists new books without it, so no scan runs
-there. Other readers on 6.11, such as the InkPad 4 (PB743G), still need the
-scan. Nearby uploads are grouped into one pass
+on firmware 6.11 or a later 6.x, which lists new books without it, so no scan
+runs there. Other readers on 6.11, such as the InkPad 4 (PB743G), and RK3566
+readers on firmware 7, such as the PocketBook Q, still need the scan. Nearby uploads are grouped into one pass
 after a short delay. The scanner may briefly show its own progress screen and
 continues if inkshelf is closed. This addresses readers where `BookReady()`
 alone does not index a newly saved file. Library refresh after exiting inkshelf

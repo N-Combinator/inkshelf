@@ -179,9 +179,10 @@ int library_scan_needed(const char *fw, int rk3566)
         if ((p != fw && p[-1] != '.') || *p < '0' || *p > '9') continue;
         int major, minor;
         if (sscanf(p, "%d.%d", &major, &minor) != 2) continue;
-        /* BookReady is confirmed on 6.11 (InkPad One); older firmware or an
-         * unreadable version gets the scanner. */
-        return major < 6 || (major == 6 && minor < 11);
+        /* BookReady is confirmed on 6.11 (InkPad One). Older firmware and an
+         * unreadable version get the scanner, and so does 7.x: a PocketBook Q
+         * on 7.0 lists a new book only after a reboot (#103). */
+        return major != 6 || minor < 11;
     }
     return 1;
 }
