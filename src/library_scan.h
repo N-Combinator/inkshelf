@@ -14,9 +14,10 @@
 
 /* 1 if firmware `fw` (GetSoftwareVersion(), e.g. "U740.6.8.4473") needs the
  * scanner to list new books, 0 if BookReady is enough. BookReady alone is
- * confirmed only on RK3566 readers with 6.11 and up (InkPad One); a B288
- * reader on 6.11 (InkPad 4, PB743G, issue #99) still needs the scan, so every
- * other reader and firmware gets it. */
+ * confirmed only on RK3566 readers with 6.11 or a later 6.x (InkPad One). A
+ * B288 reader on 6.11 (InkPad 4, PB743G, issue #99) and an RK3566 reader on
+ * 7.0 (PocketBook Q, issue #103) still need the scan, so every other reader
+ * and firmware gets it. */
 int library_scan_needed(const char *fw, int rk3566);
 
 /* Enable or disable scan requests for this firmware and build. Call once on
