@@ -15,6 +15,7 @@ add_executable(inkshelf.app
     src/catalogs.c
     src/auth.c
     src/headers.c
+    src/client_cert.c
     src/ui.c
     src/screens.c
     src/xml.c
@@ -55,6 +56,9 @@ target_compile_definitions(inkshelf.app PRIVATE INKSHELF_VERSION="${GIT_VERSION}
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(inkshelf.app PRIVATE Threads::Threads)
+
+# client_cert.c looks NSS up at run time.
+target_link_libraries(inkshelf.app PRIVATE ${CMAKE_DL_LIBS})
 
 # libcurl provides HTTP for OPDS fetches and book downloads. Shipped in the
 # PocketBook SDK toolchain; find it via the sysroot, fall back to -lcurl.
