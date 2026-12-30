@@ -40,12 +40,14 @@ int http_get_mem(const char *url, char **out_buf, size_t *out_len,
 void http_apply_tls(CURL *curl);
 
 /*
- * Point a handle at `url`, with the login stored for that server or none (see
- * auth.h). Use it instead of setting CURLOPT_URL. It turns curl's own redirect
+ * Point a handle at `url`, with the login (auth.h) and the custom headers
+ * (headers.h) of that server, or none. `*headers` starts as NULL and belongs to
+ * the handle: free it with curl_slist_free_all() after curl_easy_cleanup().
+ * Use it instead of setting CURLOPT_URL. It turns curl's own redirect
  * handling off; call http_follow_redirect() after each transfer instead.
  * Returns 0, or -1 when out of memory.
  */
-int http_set_url(CURL *curl, const char *url);
+int http_set_url(CURL *curl, const char *url, struct curl_slist **headers);
 
 /*
  * After a finished transfer: 1 if the server redirected and the handle now
@@ -53,6 +55,7 @@ int http_set_url(CURL *curl, const char *url);
  * -1 with a message in `err` if the redirect cannot be followed. `hops` counts
  * them and starts at 0.
  */
-int http_follow_redirect(CURL *curl, int *hops, char *err, size_t errsz);
+int http_follow_redirect(CURL *curl, struct curl_slist **headers, int *hops,
+                         char *err, size_t errsz);
 
 #endif /* INKSHELF_HTTP_H */

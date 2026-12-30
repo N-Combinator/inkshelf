@@ -20,6 +20,7 @@
 struct download_job {
     CURL *curl;
     CURLM *multi;
+    struct curl_slist *headers;
     FILE *fp;
     int attached;
     int pct;
@@ -67,6 +68,7 @@ void download_destroy(download_job *job)
     if (!job) return;
     if (job->attached) curl_multi_remove_handle(job->multi, job->curl);
     if (job->curl) curl_easy_cleanup(job->curl);
+    curl_slist_free_all(job->headers);
     if (job->multi) curl_multi_cleanup(job->multi);
     if (job->fp) fclose(job->fp);
     if (job->tmp[0]) remove(job->tmp);
@@ -113,7 +115,7 @@ download_job *download_start(const char *url, const char *title, const char *mim
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, job->curlerr);
     http_apply_tls(curl);
-    if (http_set_url(curl, url) != 0) FAIL("Out of memory");
+    if (http_set_url(curl, url, &job->headers) != 0) FAIL("Out of memory");
     clock_gettime(CLOCK_MONOTONIC, &job->started);
     if (!(QueryNetwork() & NET_CONNECTED)) net_ensure_online();
     return job;
@@ -149,7 +151,8 @@ int download_step(download_job *job, char out_path[DL_PATH_MAX],
         CURLcode rc = msg->data.result;
         if (rc != CURLE_OK)
             FAIL(job->curlerr[0] ? job->curlerr : curl_easy_strerror(rc));
-        int moved = http_follow_redirect(job->curl, &job->hops, errbuf, DL_ERR_MAX);
+        int moved = http_follow_redirect(job->curl, &job->headers, &job->hops,
+                                         errbuf, DL_ERR_MAX);
         if (moved < 0) return -1;
         if (moved > 0) {
             /* Drop the redirect's own body and let the next tick start over at
