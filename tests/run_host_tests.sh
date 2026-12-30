@@ -259,6 +259,7 @@ echo "== integration smoke (full app, stub InkView+curl) =="
 "${CC}" ${WARN} ${SAN} -I"${ROOT}/src" -I"${INC}" \
     "${ROOT}/src/app.c" \
     "${ROOT}/src/auth.c" \
+    "${ROOT}/src/batch_ui.c" \
     "${ROOT}/src/catalogs.c" \
     "${ROOT}/src/config.c" \
     "${ROOT}/src/headers.c" \

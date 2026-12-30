@@ -104,5 +104,17 @@ int main(void)
     library_scan_configure("U1040.6.11.1023", 1);
     CHECK(library_scan_request() == 0 && waitpid(-1, &status, WNOHANG) == -1,
           "requests on rk3566 6.11 start nothing");
+
+    /* While held, a request on a reader that needs the scan only leaves a
+     * note. Releasing would start the real supervisor, so the note is dropped
+     * here by releasing on a build that needs no scan. */
+    library_scan_configure("U740.6.8.4473", 0);
+    library_scan_hold(1);
+    CHECK(library_scan_request() == 0 && library_scan_request() == 0 &&
+          waitpid(-1, &status, WNOHANG) == -1, "held requests start nothing");
+    library_scan_configure("U1040.6.11.1023", 1);
+    library_scan_hold(0);
+    CHECK(waitpid(-1, &status, WNOHANG) == -1, "releasing where no scan is needed starts nothing");
+    library_scan_hold(0);
     return failures ? 1 : 0;
 }

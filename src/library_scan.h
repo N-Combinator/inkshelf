@@ -28,6 +28,11 @@ void library_scan_configure(const char *fw, int rk3566);
  * Does nothing where library_scan_needed() is 0. */
 int library_scan_request(void);
 
+/* Collect scan requests instead of running them: while held (1), a request
+ * only leaves a note; releasing (0) runs one scan if any request came in. For
+ * a run of several downloads, so the scanner starts once. UI thread only. */
+void library_scan_hold(int on);
+
 /* Handle the private supervisor mode before starting InkView. Returns -1 for
  * normal app arguments, otherwise an exit status for main(). */
 int library_scan_handle_args(int argc, char **argv);

@@ -173,6 +173,7 @@ src/
   xml.{c,h}         dependency-free SAX-style XML parser
   http.{c,h}        libcurl HTTP fetch helpers
   opds_ui.c         OPDS browser UI (catalog picker, browse, search, detail)
+  batch_ui.{c,h}    "Download all N books" queue for a list of books
   download.{c,h}    book download to the device library
   library.{c,h}     library paths + PocketBook library rescan
   httpd.{c,h}       WiFi-drop embedded HTTP upload server

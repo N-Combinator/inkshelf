@@ -168,6 +168,8 @@ int library_scan_run(const char *scanner, const char *lock_path,
 /* Off until library_scan_configure() runs on the UI thread at startup, which
  * is before the WiFi Drop server thread exists. */
 static int g_scan_enabled;
+/* See library_scan_hold(): requests wait while held. */
+static int g_scan_held, g_scan_waiting;
 
 int library_scan_needed(const char *fw, int rk3566)
 {
@@ -191,9 +193,18 @@ void library_scan_configure(const char *fw, int rk3566)
     g_scan_enabled = library_scan_needed(fw, rk3566);
 }
 
+void library_scan_hold(int on)
+{
+    g_scan_held = on;
+    if (on || !g_scan_waiting) return;
+    g_scan_waiting = 0;
+    library_scan_request();
+}
+
 int library_scan_request(void)
 {
     if (!g_scan_enabled) return 0;
+    if (g_scan_held) { g_scan_waiting = 1; return 0; }
     struct timespec requested;
     clock_gettime(CLOCK_MONOTONIC, &requested);
     char sec[32], ns[32];

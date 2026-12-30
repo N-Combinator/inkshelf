@@ -98,7 +98,8 @@ open an issue naming the model and firmware version.
   [Flibusta](https://flibusta.is/opds) (Russian-language), plus a custom-URL
   entry via the on-screen keyboard; a custom catalog is saved once it has
   opened, so its address is typed only once. Every list has a tap-to-filter bar (by
-  title/author); long catalogs page with the hardware page-turn keys.
+  title/author); long catalogs page with the hardware page-turn keys. A list of
+  books, such as a series, can be downloaded in one go.
 - **WiFi book drop** — starts a tiny HTTP server on the reader; from a PC or
   phone on the same WiFi you open the shown URL and upload `epub`/`fb2` files
   that then appear in the native PocketBook library.
@@ -122,6 +123,26 @@ with it filled in so a typo can be fixed. The list is a plain text file,
 so long addresses can also be pasted in over USB. Browse the catalog, tap the filter bar to narrow a list, or press
 **Menu** to search. Open a book and confirm to download it straight into the
 native PocketBook library.
+
+#### Downloading several books at once
+
+A list that shows more than one book, such as a series or an author's page,
+starts with the row **Download all N books**. It opens a screen that names the
+books; confirm there and they are downloaded one after another.
+
+- It takes the books the list shows right now. Narrow the list with the filter
+  bar first to download only some of them. A long list that continues under
+  **More results...** is done one page at a time: open the next page and use
+  the row again.
+- Books that are already in the library are skipped, so the same list can be
+  run again later without downloading everything twice.
+- **Back** stops the queue. Books saved so far stay, and the screen shows how
+  many were saved, skipped and failed. The button there downloads the remaining
+  ones.
+- Locking the reader or leaving the app stops the queue, as it stops a single
+  download. Open the screen again and continue with the remaining books.
+- After three failed downloads in a row the queue stops by itself, so a lost
+  WiFi connection does not walk through the whole list.
 
 #### Catalogs with a login
 
