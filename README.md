@@ -167,6 +167,38 @@ a login. Lines starting with `#` are ignored. Like the login, the file is plain
 text and the server's certificate is not verified, so give the token no more
 access than it needs.
 
+#### Client certificate (mTLS)
+
+If the server or the proxy in front of it asks for a TLS client certificate, copy
+the `.p12` (or `.pfx`) file to `system/config/` in the reader's internal storage
+over USB, and create the text file `inkshelf-certs.txt` next to it with the
+server, the file name and the password:
+
+```
+https://books.example.com  my-reader.p12  <password>
+```
+
+Only that server is offered the certificate. It works together with a login and
+custom headers.
+
+PocketBook firmware reads fewer kinds of `.p12` encryption than a PC does. If
+inkshelf reports that the encryption is not supported, or `curl 58`, export the
+file in a form that all readers understand:
+
+```bash
+openssl pkcs12 -export -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+  -inkey client.key -in client.crt -out my-reader.p12
+```
+
+That encryption is old, and the password sits next to the file anyway: treat the
+reader as holding the key in the clear, and give it a certificate of its own that
+you can revoke.
+
+If a self-signed certificate leads to `client certificate not found`, look at its
+extensions: most readers do not offer a certificate that is marked as a CA
+(`CA:TRUE`) and also has `extendedKeyUsage=clientAuth`. Create it without the
+`extendedKeyUsage`, or with `CA:FALSE`.
+
 ### WiFi Book Drop
 
 1. Make sure the reader is on WiFi, then open **WiFi Book Drop**. inkshelf

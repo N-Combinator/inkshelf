@@ -17,6 +17,7 @@
 #include <curl/curl.h>
 
 #include "auth.h"
+#include "client_cert.h"
 #include "headers.h"
 #include "http.h"
 #include "net.h"
@@ -147,13 +148,18 @@ static void add_header(const char *header, void *ud)
     if (l) *list = l;
 }
 
-int http_set_url(CURL *curl, const char *url, struct curl_slist **headers)
+int http_set_url(CURL *curl, const char *url, struct curl_slist **headers,
+                 char *err, size_t errsz)
 {
     /* curl can follow redirects by itself, but which options it then drops for
      * another server depends on its version. Following them here means every
      * hop gets exactly what belongs to that server. */
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-    if (curl_easy_setopt(curl, CURLOPT_URL, url) != CURLE_OK) return -1;
+    if (curl_easy_setopt(curl, CURLOPT_URL, url) != CURLE_OK) {
+        set_err(err, errsz, "out of memory");
+        return -1;
+    }
+    if (client_cert_apply(curl, url, err, errsz) != 0) return -1;
 
     char user[AUTH_USER_MAX], pass[AUTH_PASS_MAX];
     int login = auth_get(url, user, pass) == 0;
@@ -192,13 +198,13 @@ int http_follow_redirect(CURL *curl, struct curl_slist **headers, int *hops,
     }
     /* `to` belongs to the handle: copy it before changing the handle. */
     char *url = strdup(to);
-    int rc = url ? http_set_url(curl, url, headers) : -1;
-    free(url);
-    if (rc != 0) {
+    if (!url) {
         set_err(err, errsz, "out of memory");
         return -1;
     }
-    return 1;
+    int rc = http_set_url(curl, url, headers, err, errsz);
+    free(url);
+    return rc == 0 ? 1 : -1;
 }
 
 /* Transient errors worth a retry: the reader's WiFi drops in and out, so a DNS
@@ -310,8 +316,10 @@ int http_get_mem(const char *url, char **out_buf, size_t *out_len,
     http_apply_tls(curl);
     http_log_env_once();
     http_log("GET %s", url ? url : "(null)");
-    if (http_set_url(curl, url, &headers) != 0) {
-        set_err(err, errsz, "out of memory");
+    char seterr[HTTP_ERR_LEN] = "";
+    if (http_set_url(curl, url, &headers, seterr, sizeof seterr) != 0) {
+        http_log("  not sent: %s", seterr);
+        set_err(err, errsz, seterr);
         curl_easy_cleanup(curl);
         curl_slist_free_all(headers);
         return -1;

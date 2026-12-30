@@ -115,7 +115,10 @@ download_job *download_start(const char *url, const char *title, const char *mim
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, job->curlerr);
     http_apply_tls(curl);
-    if (http_set_url(curl, url, &job->headers) != 0) FAIL("Out of memory");
+    if (http_set_url(curl, url, &job->headers, errbuf, DL_ERR_MAX) != 0) {
+        download_destroy(job);
+        return NULL;
+    }
     clock_gettime(CLOCK_MONOTONIC, &job->started);
     if (!(QueryNetwork() & NET_CONNECTED)) net_ensure_online();
     return job;

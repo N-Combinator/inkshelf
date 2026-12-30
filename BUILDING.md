@@ -141,6 +141,12 @@ hides it from passive listeners, but not from someone who impersonates the
 server, so the login screen warns about it. No CA bundle needs to be installed on
 the device.
 
+**Client certificates** go the other way round for the same reason. OpenSSL-based
+libcurl takes a `.p12` file directly. NSS-based libcurl only takes the nickname of
+a certificate in an NSS database (reading files needs `libnsspem.so`, which the
+SDK does not contain), so `client_cert.c` imports the `.p12` into a temporary
+database in `/tmp` with the NSS functions of the firmware, found with `dlopen`.
+
 ## Testing
 
 The parsing and server logic is covered by a host test gate that needs
@@ -155,7 +161,8 @@ It runs, under AddressSanitizer + UBSan:
 
 - unit tests for the dependency-free OPDS parsing code (`xml.c` + `opds.c`),
 - unit tests for the upload HTTP server (`httpd.c`),
-- unit tests for the catalog logins (`auth.c`) and custom headers (`headers.c`),
+- unit tests for the catalog logins (`auth.c`), custom headers (`headers.c`) and
+  client certificates (`client_cert.c`),
 - an integration smoke test that drives the whole app (catalog → browse →
   search → book detail and back) against stub InkView + libcurl.
 
@@ -180,6 +187,7 @@ src/
   catalogs.{c,h}    saved custom OPDS catalogs (inkshelf-catalogs.txt)
   auth.{c,h}        logins for OPDS servers (inkshelf-logins.txt)
   headers.{c,h}     custom HTTP headers per server (inkshelf-headers.txt)
+  client_cert.{c,h} TLS client certificates per server (inkshelf-certs.txt)
 cmake/                    arm-obreey cross-compile toolchain file
 tests/                    host test gate (no SDK / no network)
 build.sh                  Docker / direct build wrapper (CI-friendly)

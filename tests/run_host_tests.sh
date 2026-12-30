@@ -148,6 +148,9 @@ const char *curl_multi_strerror(CURLMcode);
 #define CURLOPT_USERNAME 19
 #define CURLOPT_PASSWORD 20
 #define CURLOPT_HTTPHEADER 21
+#define CURLOPT_SSLCERT 22
+#define CURLOPT_SSLCERTTYPE 23
+#define CURLOPT_KEYPASSWD 24
 struct curl_slist { char *data; struct curl_slist *next; };
 struct curl_slist *curl_slist_append(struct curl_slist *, const char *);
 void curl_slist_free_all(struct curl_slist *);
@@ -229,6 +232,14 @@ echo "== unit tests (headers: custom HTTP headers) =="
 "${OUT}/test_headers"
 
 echo
+echo "== unit tests (client_cert: mTLS certificate per server) =="
+# shellcheck disable=SC2086
+"${CC}" ${WARN} ${SAN} -I"${ROOT}/src" -I"${INC}" \
+    "${ROOT}/src/auth.c" "${ROOT}/src/client_cert.c" "${ROOT}/tests/test_client_cert.c" \
+    -ldl -o "${OUT}/test_client_cert"
+"${OUT}/test_client_cert"
+
+echo
 echo "== unit tests (firmware library scanner supervisor) =="
 # Run an actual child process with a fake scanner; no device or InkView needed.
 # shellcheck disable=SC2086
@@ -244,10 +255,10 @@ echo "== unit tests (download: book transfer against stub curl) =="
 # shellcheck disable=SC2086
 "${CC}" ${WARN} ${SAN} -Dclock_gettime=dl_test_clock_gettime -I"${ROOT}/src" -I"${INC}" \
     -Dfwrite=dl_test_fwrite -Dfclose=dl_test_fclose -Drename=dl_test_rename \
-    "${ROOT}/src/download.c" "${ROOT}/src/http.c" "${ROOT}/src/auth.c" "${ROOT}/src/headers.c" "${ROOT}/src/library.c" \
+    "${ROOT}/src/download.c" "${ROOT}/src/http.c" "${ROOT}/src/auth.c" "${ROOT}/src/client_cert.c" "${ROOT}/src/headers.c" "${ROOT}/src/library.c" \
     "${ROOT}/src/library_scan.c" "${ROOT}/src/config.c" "${ROOT}/src/net.c" \
     "${ROOT}/tests/test_download.c" \
-    -o "${OUT}/test_download"
+    -ldl -o "${OUT}/test_download"
 "${OUT}/test_download"
 
 echo
@@ -260,6 +271,7 @@ echo "== integration smoke (full app, stub InkView+curl) =="
     "${ROOT}/src/app.c" \
     "${ROOT}/src/auth.c" \
     "${ROOT}/src/catalogs.c" \
+    "${ROOT}/src/client_cert.c" \
     "${ROOT}/src/config.c" \
     "${ROOT}/src/headers.c" \
     "${ROOT}/src/http.c" \
@@ -274,6 +286,6 @@ echo "== integration smoke (full app, stub InkView+curl) =="
     "${ROOT}/src/ui.c" \
     "${ROOT}/src/xml.c" \
     "${ROOT}/tests/host_stubs.c" \
-    -o "${OUT}/app_smoke"
+    -ldl -o "${OUT}/app_smoke"
 "${OUT}/app_smoke"
 echo "integration smoke: OK (no leaks / UB reported)"
