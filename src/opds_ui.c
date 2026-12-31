@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include "inkview.h"
 
@@ -29,6 +30,7 @@
 #include "catalogs.h"
 #include "download.h"
 #include "http.h"
+#include "library.h"
 #include "opds.h"
 #include "screens.h"
 #include "ui.h"
@@ -815,6 +817,7 @@ typedef struct {
     download_job *download;
     int shown_pct;
     int interrupted;
+    int replace_ok;         /* told that the book is already there; next press downloads */
 } book_state;
 
 static void book_draw_progress(screen_t *self);
@@ -936,6 +939,7 @@ static void book_download_tick(void)
         return;
     }
     book_stop_download(self);
+    if (rc == 0) bk->replace_ok = 0;   /* the file is there now: ask again */
     book_show(self);
     if (rc != 0) {
         char msg[DL_ERR_MAX + 32];
@@ -955,6 +959,19 @@ static void book_do_download(screen_t *self)
     if (!bk->dl_url) {
         Message(ICON_INFORMATION, "inkshelf",
                 "No downloadable file for this entry.", 2500);
+        return;
+    }
+
+    /* A download replaces a file of the same name. Say so once instead of
+     * silently fetching a book that is already there; a second press goes on. */
+    char path[DL_PATH_MAX];
+    if (!bk->replace_ok &&
+        library_target_path(bk->title, bk->dl_type, bk->dl_url, path, sizeof path) == 0 &&
+        access(path, F_OK) == 0) {
+        bk->replace_ok = 1;
+        Message(ICON_INFORMATION, "inkshelf",
+                "This book is already in your library. Press Download again "
+                "to download it once more and replace the file.", 5000);
         return;
     }
 

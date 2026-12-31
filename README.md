@@ -122,7 +122,8 @@ with it filled in so a typo can be fixed. The list is a plain text file,
 `/mnt/ext1/system/config/inkshelf-catalogs.txt` (one `URL<TAB>title` per line),
 so long addresses can also be pasted in over USB. Browse the catalog, tap the filter bar to narrow a list, or press
 **Menu** to search. Open a book and confirm to download it straight into the
-native PocketBook library.
+native PocketBook library. If the book is already there, inkshelf says so first;
+confirming once more downloads it again and replaces the file.
 
 #### Downloading several books at once
 

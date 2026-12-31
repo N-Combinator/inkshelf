@@ -584,6 +584,7 @@ void InkViewMain(int (*h)(int, int, int))
     CHECK(mkdtemp(libdir) != NULL, "scratch library directory");
     setenv("INKSHELF_LIBDIR", libdir, 1);
     char four[600];
+    int bmsg0;
     CHECK(library_target_path("Book Four", "application/epub+zip", NULL, four, sizeof four) == 0,
           "library path of the fourth book");
 
@@ -619,6 +620,21 @@ void InkViewMain(int (*h)(int, int, int))
     CHECK(have != NULL, "can place the fourth book in the library");
     if (have) fclose(have);
     g_dl_error = 0;
+
+    /* The book page says so before it downloads such a book again. */
+    for (int i = 0; i < 4; i++) h(EVT_KEYPRESS, IV_KEY_DOWN, 0);
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* -> page of Book Four */
+    bstarts = g_dl_starts;
+    bmsg0 = g_messages;
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts && !g_dl_active && g_messages == bmsg0 + 1 &&
+          strstr(g_message, "already in your library"),
+          "a book that is already in the library is not downloaded without a notice");
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts + 1 && !strcmp(g_dl_last_title, "Book Four") && g_dl_active,
+          "a second press downloads it again");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);    /* cancel -> list */
+    for (int i = 0; i < 4; i++) h(EVT_KEYPRESS, IV_KEY_UP, 0);
     h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* open the batch screen again */
     bstarts = g_dl_starts;
     h(EVT_KEYPRESS, IV_KEY_OK, 0);
