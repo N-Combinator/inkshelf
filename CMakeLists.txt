@@ -15,6 +15,7 @@ add_executable(inkshelf.app
     src/catalogs.c
     src/auth.c
     src/headers.c
+    src/batch_ui.c
     src/ui.c
     src/screens.c
     src/xml.c

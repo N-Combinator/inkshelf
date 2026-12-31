@@ -98,7 +98,8 @@ open an issue naming the model and firmware version.
   [Flibusta](https://flibusta.is/opds) (Russian-language), plus a custom-URL
   entry via the on-screen keyboard; a custom catalog is saved once it has
   opened, so its address is typed only once. Every list has a tap-to-filter bar (by
-  title/author); long catalogs page with the hardware page-turn keys.
+  title/author); long catalogs page with the hardware page-turn keys. A list of
+  books, such as a series, can be downloaded in one go.
 - **WiFi book drop** — starts a tiny HTTP server on the reader; from a PC or
   phone on the same WiFi you open the shown URL and upload `epub`/`fb2` files
   that then appear in the native PocketBook library.
@@ -121,7 +122,28 @@ with it filled in so a typo can be fixed. The list is a plain text file,
 `/mnt/ext1/system/config/inkshelf-catalogs.txt` (one `URL<TAB>title` per line),
 so long addresses can also be pasted in over USB. Browse the catalog, tap the filter bar to narrow a list, or press
 **Menu** to search. Open a book and confirm to download it straight into the
-native PocketBook library.
+native PocketBook library. If the book is already there, inkshelf says so first;
+confirming once more downloads it again and replaces the file.
+
+#### Downloading several books at once
+
+A list that shows more than one book, such as a series or an author's page,
+starts with the row **Download all N books**. It opens a screen that names the
+books; confirm there and they are downloaded one after another.
+
+- It takes the books the list shows right now. Narrow the list with the filter
+  bar first to download only some of them. A long list that continues under
+  **More results...** is done one page at a time: open the next page and use
+  the row again.
+- Books that are already in the library are skipped, so the same list can be
+  run again later without downloading everything twice.
+- **Back** stops the queue. Books saved so far stay, and the screen shows how
+  many were saved, skipped and failed. The button there downloads the remaining
+  ones.
+- Locking the reader or leaving the app stops the queue, as it stops a single
+  download. Open the screen again and continue with the remaining books.
+- After three failed downloads in a row the queue stops by itself, so a lost
+  WiFi connection does not walk through the whole list.
 
 #### Catalogs with a login
 
@@ -217,9 +239,9 @@ same thing plus device discovery; see [BUILDING.md](BUILDING.md).)
 
 After a successful OPDS download or WiFi upload, inkshelf requests a firmware
 library scan. The one exception is the RK3566 build (InkPad One and similar)
-on firmware 6.11 or newer, which lists new books without it, so no scan runs
-there. Other readers on 6.11, such as the InkPad 4 (PB743G), still need the
-scan. Nearby uploads are grouped into one pass
+on firmware 6.11 or a later 6.x, which lists new books without it, so no scan
+runs there. Other readers on 6.11, such as the InkPad 4 (PB743G), and RK3566
+readers on firmware 7, such as the PocketBook Q, still need the scan. Nearby uploads are grouped into one pass
 after a short delay. The scanner may briefly show its own progress screen and
 continues if inkshelf is closed. This addresses readers where `BookReady()`
 alone does not index a newly saved file. Library refresh after exiting inkshelf

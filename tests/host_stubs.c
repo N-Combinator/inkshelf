@@ -38,6 +38,7 @@
 #include "auth.h"
 #include "http.h"
 #include "catalogs.h"
+#include "library.h"
 
 /* A feed with a navigation entry, a book entry, a templated search link and
  * a next-page link — so build_items, paging, search and book detail all
@@ -61,6 +62,22 @@ static const char EMPTY_FEED[] =
 "<?xml version=\"1.0\"?>"
 "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
 "<title>No results</title>"
+"</feed>";
+
+/* A list of four books and nothing else, as a series or an author page is:
+ * the browse screen offers to download all of them. */
+static const char SERIES_FEED[] =
+"<?xml version=\"1.0\"?>"
+"<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+"<title>A Series</title>"
+"<entry><title>Book One</title>"
+"  <link rel=\"http://opds-spec.org/acquisition\" href=\"/dl/1.epub\" type=\"application/epub+zip\"/></entry>"
+"<entry><title>Book Two</title>"
+"  <link rel=\"http://opds-spec.org/acquisition\" href=\"/dl/2.epub\" type=\"application/epub+zip\"/></entry>"
+"<entry><title>Book Three</title>"
+"  <link rel=\"http://opds-spec.org/acquisition\" href=\"/dl/3.epub\" type=\"application/epub+zip\"/></entry>"
+"<entry><title>Book Four</title>"
+"  <link rel=\"http://opds-spec.org/acquisition\" href=\"/dl/4.epub\" type=\"application/epub+zip\"/></entry>"
 "</feed>";
 
 /* ---- test bookkeeping --------------------------------------------- */
@@ -171,6 +188,7 @@ static void timer_tick(void)
     if (cb) cb();
 }
 static int g_dl_starts, g_dl_active, g_dl_complete, g_dl_error;
+static char g_dl_last_title[128];   /* the book the last transfer was for */
 int NetConnect(const char *name) { (void)name; return 0; }
 /* Host: always report the link as connected so net_wait_online() takes its
  * fast path (no polling / nanosleep) and the tests stay instant. */
@@ -195,7 +213,8 @@ void OpenKeyboard(const char *t, char *b, int m, int f, iv_kbdhandler h)
     (void)f;
     const char *q = "tolkien";
     if (t && strcmp(t, "Search whole library") == 0)
-        q = (g_root_search_n++ == 0) ? "tolkien" : "zzznomatch";
+        q = g_root_search_n == 0 ? "tolkien" : g_root_search_n == 1 ? "zzznomatch" : "series";
+    if (t && strcmp(t, "Search whole library") == 0) g_root_search_n++;
     if (t && strcmp(t, "OPDS catalog URL") == 0) {
         snprintf(g_custom_url_prefill, sizeof g_custom_url_prefill, "%s", b);
         q = g_custom_url_input;
@@ -558,6 +577,138 @@ void InkViewMain(int (*h)(int, int, int))
     h(EVT_KEYPRESS, IV_KEY_UP, 0);      /* home: select OPDS */
     h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* -> catalog picker */
     h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* -> root feed */
+
+    /* --- 5) Download every book of a list in one go ----------------------- */
+    printf("batch download:\n");
+    char libdir[] = "/tmp/inkshelf_smoke_lib_XXXXXX";
+    CHECK(mkdtemp(libdir) != NULL, "scratch library directory");
+    setenv("INKSHELF_LIBDIR", libdir, 1);
+    char four[600];
+    int bmsg0;
+    CHECK(library_target_path("Book Four", "application/epub+zip", NULL, four, sizeof four) == 0,
+          "library path of the fourth book");
+
+    CHECK(!screen_has("Download all"), "a list with a single book offers no batch row");
+    h(EVT_POINTERUP, BARX, BARY);       /* root search "series" -> four books */
+    CHECK(screen_has("Download all 4 books") && screen_has("Book One"),
+          "a list with several books offers to download all of them");
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* the batch row is the first one */
+    int bstarts = g_dl_starts;
+    CHECK(screen_has("Download 4 books") && screen_has("Book Three") && !g_dl_active,
+          "the batch screen lists the books and waits for a confirmation");
+
+    /* A dead connection: stop after three failures instead of trying them all. */
+    g_dl_complete = 0;
+    g_dl_error = 1;
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts + 1 && g_dl_active == 1 && g_timer && screen_has("Book 1 of 4"),
+          "confirming starts the first book and returns to the event loop");
+    timer_tick();
+    timer_tick();
+    CHECK(g_dl_starts == bstarts + 3 && g_dl_active == 1, "a failed book does not end the queue");
+    timer_tick();
+    CHECK(g_dl_starts == bstarts + 3 && !g_dl_active && !g_timer &&
+          screen_has("Stopped after 3 downloads in a row failed") &&
+          screen_has("Failed: 3") && screen_has("Not downloaded: 1") &&
+          screen_has("stub download error") && screen_has("Download the remaining 4"),
+          "three failures in a row stop the queue and are reported");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);    /* -> list */
+    CHECK(screen_has("Download all 4 books"), "Back from an idle batch screen returns to the list");
+
+    /* A fresh run: one book is already in the library, one fails once. */
+    FILE *have = fopen(four, "w");
+    CHECK(have != NULL, "can place the fourth book in the library");
+    if (have) fclose(have);
+    g_dl_error = 0;
+
+    /* The book page says so before it downloads such a book again. */
+    for (int i = 0; i < 4; i++) h(EVT_KEYPRESS, IV_KEY_DOWN, 0);
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* -> page of Book Four */
+    bstarts = g_dl_starts;
+    bmsg0 = g_messages;
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts && !g_dl_active && g_messages == bmsg0 + 1 &&
+          strstr(g_message, "already in your library"),
+          "a book that is already in the library is not downloaded without a notice");
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts + 1 && !strcmp(g_dl_last_title, "Book Four") && g_dl_active,
+          "a second press downloads it again");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);    /* cancel -> list */
+    for (int i = 0; i < 4; i++) h(EVT_KEYPRESS, IV_KEY_UP, 0);
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* open the batch screen again */
+    bstarts = g_dl_starts;
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts + 1 && !strcmp(g_dl_last_title, "Book One"),
+          "a second OK does not start a duplicate transfer");
+    g_dl_complete = 1;
+    timer_tick();                       /* Book One saved -> Book Two starts */
+    CHECK(g_dl_starts == bstarts + 2 && !strcmp(g_dl_last_title, "Book Two") &&
+          screen_has("Book 2 of 4"), "a saved book is followed by the next one");
+    g_dl_error = 1;
+    timer_tick();                       /* Book Two fails -> Book Three starts */
+    CHECK(!strcmp(g_dl_last_title, "Book Three") && screen_has("1 failed so far"),
+          "a failure is counted and the queue goes on");
+    g_dl_error = 0;
+    timer_tick();                       /* Book Three saved; Book Four is skipped */
+    CHECK(g_dl_starts == bstarts + 3 && !g_dl_active && !g_timer,
+          "a book that is already in the library is not downloaded again");
+    CHECK(screen_has("Saved to your library: 2") && screen_has("Already in your library: 1") &&
+          screen_has("Failed: 1") && screen_has("Book Two") &&
+          screen_has("Download the remaining 1"),
+          "the summary counts saved, skipped and failed books and offers a retry");
+
+    /* Lock during the retry: the queue stops and can be started again. */
+    g_dl_complete = 0;
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts + 4 && !strcmp(g_dl_last_title, "Book Two") && g_dl_active,
+          "retry downloads only the failed book");
+    int bmsg = g_messages;
+    h(EVT_HIDE, 0, 0);
+    h(EVT_BACKGROUND, 0, 0);
+    CHECK(!g_dl_active && !g_timer && g_messages == bmsg,
+          "lock stops the queue at once and defers the message");
+    h(EVT_SHOW, 0, 0);
+    CHECK(g_messages == bmsg + 1 && strstr(g_message, "remaining books") &&
+          screen_has("Not downloaded: 1") && screen_has("Saved to your library: 2"),
+          "unlock shows what was saved and how to continue");
+    h(EVT_FOREGROUND, 0, 0);
+    CHECK(g_messages == bmsg + 1 && g_dl_starts == bstarts + 4,
+          "a second foreground event neither repeats the notice nor restarts");
+
+    /* Back during a run stops it but stays on the summary. */
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts + 5 && g_dl_active, "the queue can be started again");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);
+    CHECK(!g_dl_active && !g_timer && screen_has("Not downloaded: 1") &&
+          screen_has("Download 4 books"), "Back stops a running queue and shows the summary");
+    timer_tick();
+    CHECK(!g_dl_active && g_dl_starts == bstarts + 5, "a stopped queue stays stopped");
+
+    g_dl_complete = 1;
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    timer_tick();
+    CHECK(!g_dl_active && !g_timer && screen_has("Saved to your library: 3") &&
+          screen_has("All done") && !screen_has("Download the remaining") &&
+          !screen_has("Failed"), "the last book completes the list");
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_starts == bstarts + 6 && !g_dl_active, "nothing is left to start");
+
+    /* Leaving in the middle of a run releases the transfer. */
+    unlink(four);
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);    /* -> list */
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* a new batch screen */
+    g_dl_complete = 0;
+    h(EVT_KEYPRESS, IV_KEY_OK, 0);
+    CHECK(g_dl_active && g_timer, "exit scenario begins with a running queue");
+    h(EVT_EXIT, 0, 0);
+    CHECK(!g_dl_active && !g_timer, "exit releases the running queue");
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);    /* -> list */
+    h(EVT_KEYPRESS, IV_KEY_BACK, 0);    /* -> root feed */
+    rmdir(libdir);
+    unsetenv("INKSHELF_LIBDIR");
+    g_dl_complete = 0;
+
     h(EVT_KEYPRESS, IV_KEY_DOWN, 0);
     h(EVT_KEYPRESS, IV_KEY_OK, 0);      /* -> book detail */
     h(EVT_KEYPRESS, IV_KEY_OK, 0);
@@ -612,7 +763,8 @@ struct download_job { int pct; };
 download_job *download_start(const char *url, const char *title, const char *mime,
                              char errbuf[DL_ERR_MAX])
 {
-    (void)url; (void)title; (void)mime;
+    (void)url; (void)mime;
+    snprintf(g_dl_last_title, sizeof g_dl_last_title, "%s", title ? title : "");
     g_dl_starts++;
     g_dl_active++;
     errbuf[0] = '\0';
@@ -715,6 +867,10 @@ CURLcode curl_easy_perform(CURL *c)
     if (strstr(g_last_url, "zzznomatch")) {
         feed = EMPTY_FEED;
         n = sizeof(EMPTY_FEED) - 1;
+    }
+    if (strstr(g_last_url, "q=series")) {
+        feed = SERIES_FEED;
+        n = sizeof(SERIES_FEED) - 1;
     }
     if (strstr(g_last_url, "webpage.example")) {
         feed = "<!DOCTYPE html><html><head><title>Log in</title></head></html>";

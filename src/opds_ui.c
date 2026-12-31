@@ -7,6 +7,7 @@
  *   - browse: fetch+parse a feed, list entries, drill into subfeeds,
  *     follow "next" paging, run an OpenSearch query, open a book
  *   - book detail: metadata + format; download lands in milestone #5
+ * A list with several books also offers all of them at once (batch_ui.c).
  *
  * Browse/book screens are heap-allocated per feed and free themselves via
  * the nav stack's on_destroy hook when popped.
@@ -19,14 +20,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include "inkview.h"
 
 #include "app.h"
 #include "auth.h"
+#include "batch_ui.h"
 #include "catalogs.h"
 #include "download.h"
 #include "http.h"
+#include "library.h"
 #include "opds.h"
 #include "screens.h"
 #include "ui.h"
@@ -71,7 +75,8 @@ typedef struct {
     ui_list list;
     ui_list_item *items;
     char **labels;          /* owned secondary strings, one per display row */
-    int *entry_index;       /* display row -> feed entry index (-1 = "More results") */
+    int *entry_index;       /* display row -> feed entry index, or a ROW_* marker */
+    char all_label[48];     /* text of the "Download all N books" row */
     int display_count;
     int has_next;
     int ok;
@@ -94,6 +99,10 @@ static int  g_root_search_valid;
 /* Keyboard buffer for "Custom URL...". Kept after a failed open so a typo can
  * be fixed instead of retyping the whole address; cleared once it is saved. */
 static char g_custom_url[URLCAP];
+
+/* Rows that stand for an action instead of a feed entry. */
+#define ROW_MORE         (-1)   /* "More results...": load the next page */
+#define ROW_DOWNLOAD_ALL (-2)   /* "Download all N books": see batch_ui.h */
 
 static void browse_clear_items(browse_state *b)
 {
@@ -147,13 +156,30 @@ static void browse_build_items(browse_state *b)
      * local filter is active. */
     b->has_next = (!filtering && opds_feed_link_href(f, "next")) ? 1 : 0;
 
-    int alloc = f->entry_count + 1;   /* worst case: every entry + a next row */
+    int alloc = f->entry_count + 2;   /* worst case: every entry + the two action rows */
     b->items = calloc(alloc, sizeof(*b->items));
     b->labels = calloc(alloc, sizeof(*b->labels));
     b->entry_index = calloc(alloc, sizeof(*b->entry_index));
     if (!b->items || !b->labels || !b->entry_index) { browse_clear_items(b); return; }
 
+    /* More than one book in view: offer all of them at once, as the first row.
+     * It follows the filter, so filtering is also how to pick a few. */
+    int books = 0;
+    for (int i = 0; i < f->entry_count; i++) {
+        const opds_entry *e = &f->entries[i];
+        if (opds_entry_is_book(e) && (!filtering || entry_matches(e, b->filter))) books++;
+    }
+
     int n = 0;
+    if (books > 1) {
+        snprintf(b->all_label, sizeof b->all_label, "Download all %d books", books);
+        b->items[n].primary = b->all_label;
+        b->labels[n] = strdup(b->has_next ? "Every book on this page"
+                                          : "Every book in this list");
+        b->items[n].secondary = b->labels[n];
+        b->entry_index[n] = ROW_DOWNLOAD_ALL;
+        n++;
+    }
     for (int i = 0; i < f->entry_count; i++) {
         opds_entry *e = &f->entries[i];
         if (filtering && !entry_matches(e, b->filter)) continue;
@@ -182,7 +208,7 @@ static void browse_build_items(browse_state *b)
     if (b->has_next) {
         b->items[n].primary = "More results...";
         b->items[n].secondary = NULL;
-        b->entry_index[n] = -1;
+        b->entry_index[n] = ROW_MORE;
         n++;
     }
 
@@ -413,11 +439,26 @@ static void browse_open_selected(screen_t *self)
 
     int row = b->list.selected;
     if (row < 0 || row >= b->display_count) return;
-    int idx = b->entry_index[row];   /* feed entry, or -1 for "More results" */
+    int idx = b->entry_index[row];   /* feed entry, or a ROW_* marker */
     char abs[URLCAP];
 
+    /* "Download all N books": hand the books now in view to the batch screen. */
+    if (idx == ROW_DOWNLOAD_ALL) {
+        int *books = calloc((size_t)b->display_count, sizeof *books);
+        if (!books) return;
+        int nb = 0;
+        for (int i = 0; i < b->display_count; i++) {
+            int ei = b->entry_index[i];
+            if (ei >= 0 && opds_entry_is_book(&b->feed->entries[ei])) books[nb++] = ei;
+        }
+        screen_t *c = make_batch_download(b->feed, books, nb, b->url);
+        free(books);
+        if (c) nav_push(c);
+        return;
+    }
+
     /* "More results" synthetic row -> load next page in place. */
-    if (idx < 0) {
+    if (idx == ROW_MORE) {
         const char *nh = opds_feed_link_href(b->feed, "next");
         if (nh && opds_resolve_url(b->url, nh, abs, sizeof(abs)) == 0) {
             browse_load(b, abs);
@@ -776,6 +817,7 @@ typedef struct {
     download_job *download;
     int shown_pct;
     int interrupted;
+    int replace_ok;         /* told that the book is already there; next press downloads */
 } book_state;
 
 static void book_draw_progress(screen_t *self);
@@ -897,6 +939,7 @@ static void book_download_tick(void)
         return;
     }
     book_stop_download(self);
+    if (rc == 0) bk->replace_ok = 0;   /* the file is there now: ask again */
     book_show(self);
     if (rc != 0) {
         char msg[DL_ERR_MAX + 32];
@@ -916,6 +959,19 @@ static void book_do_download(screen_t *self)
     if (!bk->dl_url) {
         Message(ICON_INFORMATION, "inkshelf",
                 "No downloadable file for this entry.", 2500);
+        return;
+    }
+
+    /* A download replaces a file of the same name. Say so once instead of
+     * silently fetching a book that is already there; a second press goes on. */
+    char path[DL_PATH_MAX];
+    if (!bk->replace_ok &&
+        library_target_path(bk->title, bk->dl_type, bk->dl_url, path, sizeof path) == 0 &&
+        access(path, F_OK) == 0) {
+        bk->replace_ok = 1;
+        Message(ICON_INFORMATION, "inkshelf",
+                "This book is already in your library. Press Download again "
+                "to download it once more and replace the file.", 5000);
         return;
     }
 
